@@ -2,6 +2,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
 import { packApp } from "./package.ts";
 import type { SigningKey } from "./package.ts";
 import { validateManifest } from "./manifest.ts";
@@ -42,6 +43,8 @@ export async function buildApp(appDir: string, key?: SigningKey): Promise<BuildR
     mainFields: ["module", "main"],
     target: "es2022",
     logLevel: "silent",
+    // The SDK is not on npm, so an app kept outside this workspace gets the tools' own copy.
+    alias: { "@bugos/sdk": fileURLToPath(import.meta.resolve("@bugos/sdk")) },
   });
   const files: Record<string, Uint8Array> = {
     "manifest.json": Buffer.from(JSON.stringify(manifest, null, 2)),

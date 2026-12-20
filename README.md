@@ -76,7 +76,7 @@ Speech goes to the same device if it has a speaker, otherwise to the phone.
 | `bugos deploy` | Install on a running host |
 | `bugos devices` / `bugos logs` | Inspect a running host |
 
-`@bugos/sdk` and the CLI are not published to npm, so for now apps live inside this workspace.
+`@bugos/sdk` and the CLI are not published to npm. An app can live in any folder: build, submit and push it by path from this workspace (`node packages/cli/src/bin.ts submit ../my-app`), and the tools supply the SDK. For editor type hints and `bugos dev`, keep it under `apps/` or `examples/` here.
 
 ## What is built
 
