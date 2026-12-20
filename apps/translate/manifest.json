@@ -1,0 +1,27 @@
+{
+  "id": "com.localml.translate",
+  "name": "Translate",
+  "description": "Translates text you point at and short phrases you say, entirely offline.",
+  "version": "1.1.1",
+  "sdkVersion": "0.1.0",
+  "entry": "main.js",
+  "author": "LocalML",
+  "permissions": ["camera.capture", "microphone.record", "ai.vision", "ai.speech", "ai.text", "audio.speak"],
+  "events": ["button.pressed", "ui.action", "settings.changed"],
+  "requirements": { "capabilities": ["camera.capture", "speaker"], "ai": ["vision.ocr", "text.translate"], "optionalAi": ["speech.transcribe"] },
+  "resources": { "memoryMB": 32, "backgroundExecution": false, "networkAccess": false },
+  "icon": { "symbol": "translate", "color": "#7FE0C8" },
+  "setup": {
+    "highlights": [
+      { "title": "Point and translate", "text": "Aim at a sign or a menu and tap. Translate reads it and says it in your language." },
+      { "title": "Say it instead", "text": "Hold the button and speak a short phrase to hear it translated." }
+    ]
+  },
+  "settings": [
+    {
+      "key": "target", "type": "choice", "label": "Translate to", "default": "en",
+      "options": [{ "value": "en", "label": "English" }, { "value": "es", "label": "Spanish" }, { "value": "fr", "label": "French" }, { "value": "de", "label": "German" }, { "value": "hi", "label": "Hindi" }]
+    },
+    { "key": "speak", "type": "toggle", "label": "Speak translations", "default": true }
+  ]
+}

@@ -1,0 +1,1 @@
+{ "name": "@bugos/app-bundler", "version": "0.1.0", "type": "module", "exports": { ".": "./src/index.ts", "./build": "./src/build.ts" }, "dependencies": { "@bugos/protocol": "0.1.0" } }

@@ -1,0 +1,25 @@
+{
+  "name": "bugos",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "examples/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "simulate": "node packages/cli/src/bin.ts simulate apps/look apps/translate apps/explore",
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "android:assets": "node scripts/export-android.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,1 @@
+{ "name": "@bugos/cli", "version": "0.1.0", "type": "module", "bin": { "bugos": "./src/bin.ts", "create-bugos-app": "./src/create.ts" }, "dependencies": { "@bugos/app-bundler": "0.1.0", "@bugos/simulator": "0.1.0" } }

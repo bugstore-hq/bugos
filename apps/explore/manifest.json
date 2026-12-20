@@ -1,0 +1,24 @@
+{
+  "id": "com.localml.explore",
+  "name": "Explore",
+  "description": "Offline nature and landmark guide that says how sure it is and keeps a list of what you found.",
+  "version": "1.1.5",
+  "sdkVersion": "0.1.0",
+  "entry": "main.js",
+  "author": "LocalML",
+  "permissions": ["camera.capture", "ai.vision", "audio.speak", "storage.private"],
+  "events": ["button.pressed", "ui.action"],
+  "requirements": { "capabilities": ["camera.capture"], "ai": ["vision.analyze"] },
+  "resources": { "memoryMB": 32, "backgroundExecution": false, "networkAccess": false },
+  "icon": { "symbol": "leaf", "color": "#F5C451" },
+  "setup": {
+    "highlights": [
+      { "title": "Name what you find", "text": "Tap to identify a plant, animal, fungus or landmark, with one thing worth knowing about it." },
+      { "title": "Honest about doubt", "text": "Explore says how sure it is. Never use it to decide whether something is safe to eat or touch." }
+    ]
+  },
+  "settings": [
+    { "key": "save", "type": "toggle", "label": "Keep a list of what I find", "description": "Saved on this device only.", "default": true },
+    { "key": "speak", "type": "toggle", "label": "Read answers aloud", "default": true }
+  ]
+}

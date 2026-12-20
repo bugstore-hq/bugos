@@ -1,0 +1,25 @@
+{
+  "id": "com.localml.look",
+  "name": "Look",
+  "description": "Describes what is in front of you, reads text aloud and answers questions about a scene.",
+  "version": "1.1.0",
+  "sdkVersion": "0.1.0",
+  "entry": "main.js",
+  "author": "LocalML",
+  "permissions": ["camera.capture", "microphone.record", "ai.vision", "ai.speech", "audio.speak"],
+  "events": ["button.pressed", "settings.changed"],
+  "requirements": { "capabilities": ["camera.capture", "speaker"], "ai": ["vision.analyze", "vision.ocr"], "optionalAi": ["speech.transcribe"] },
+  "resources": { "memoryMB": 32, "backgroundExecution": false, "networkAccess": false },
+  "icon": { "symbol": "eye", "color": "#C6F36B" },
+  "setup": {
+    "highlights": [
+      { "title": "See with a tap", "text": "Tap the button and Look tells you what is in front of the camera." },
+      { "title": "Read anything", "text": "Double-tap to hear signs, labels and pages read aloud." },
+      { "title": "Stays on your device", "text": "Photos are analysed by models on your phone and are not kept." }
+    ]
+  },
+  "settings": [
+    { "key": "detail", "type": "choice", "label": "Descriptions", "default": "brief", "options": [{ "value": "brief", "label": "Brief" }, { "value": "detailed", "label": "Detailed" }] },
+    { "key": "speak", "type": "toggle", "label": "Read answers aloud", "default": true }
+  ]
+}

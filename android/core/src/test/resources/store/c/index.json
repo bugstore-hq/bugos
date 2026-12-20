@@ -1,0 +1,109 @@
+{
+  "format": 1,
+  "name": "Test repository",
+  "description": "For tests.",
+  "updated": 3000,
+  "apps": [
+    {
+      "id": "com.localml.look",
+      "name": "Look",
+      "summary": "Describes what is in front of you, reads text aloud and answers questions about a scene.",
+      "author": "LocalML",
+      "icon": {
+        "symbol": "eye",
+        "color": "#C6F36B"
+      },
+      "category": "Vision",
+      "signer": "MCowBQYDK2VwAyEAF8c239THu9RbL8yaYf+tigAbDqbd7bO6q2LuV2bYxPA=",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "sdkVersion": "0.1.0",
+          "file": "packages/com.localml.look-1.1.0.bug",
+          "size": 2854,
+          "sha256": "7575ecebdf40913299b855578d8b2c8247bee7b9aed91fa31a0ce308eb6c8fa9",
+          "permissions": [
+            "camera.capture",
+            "microphone.record",
+            "ai.vision",
+            "ai.speech",
+            "audio.speak"
+          ],
+          "requirements": {
+            "capabilities": [
+              "camera.capture",
+              "speaker"
+            ],
+            "ai": [
+              "vision.analyze",
+              "vision.ocr"
+            ]
+          },
+          "added": 2000
+        }
+      ]
+    },
+    {
+      "id": "com.test.notes",
+      "name": "Notes",
+      "summary": "Speaks a note back to you.",
+      "author": "Tests",
+      "icon": {
+        "symbol": "book",
+        "color": "#B7A6FF"
+      },
+      "category": "Tools",
+      "signer": "MCowBQYDK2VwAyEAF8c239THu9RbL8yaYf+tigAbDqbd7bO6q2LuV2bYxPA=",
+      "versions": [
+        {
+          "version": "1.2.0",
+          "sdkVersion": "0.1.0",
+          "file": "packages/com.test.notes-1.2.0.bug",
+          "size": 948,
+          "sha256": "262b027072267ef2eb26808406e34a00cce3eb4fd542f9fab520285a0fe2f1a7",
+          "permissions": [
+            "audio.speak",
+            "camera.capture"
+          ],
+          "requirements": {
+            "capabilities": [],
+            "ai": []
+          },
+          "added": 3000,
+          "changes": "Can read a note from a photo."
+        },
+        {
+          "version": "1.1.0",
+          "sdkVersion": "0.1.0",
+          "file": "packages/com.test.notes-1.1.0.bug",
+          "size": 934,
+          "sha256": "18f5d2c00c16659b089878c7e941b200c754b1830d9c95423ce09b2cead35a8f",
+          "permissions": [
+            "audio.speak"
+          ],
+          "requirements": {
+            "capabilities": [],
+            "ai": []
+          },
+          "added": 2000,
+          "changes": "Speaks faster."
+        },
+        {
+          "version": "1.0.0",
+          "sdkVersion": "0.1.0",
+          "file": "packages/com.test.notes-1.0.0.bug",
+          "size": 941,
+          "sha256": "bb853bfd968493f8a665bc4534a1e307b57b7fac571bf00c2e94b639396677b4",
+          "permissions": [
+            "audio.speak"
+          ],
+          "requirements": {
+            "capabilities": [],
+            "ai": []
+          },
+          "added": 1000
+        }
+      ]
+    }
+  ]
+}

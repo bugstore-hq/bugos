@@ -1,0 +1,34 @@
+{
+  "id": "com.example.hello-bug",
+  "name": "Hello Bug",
+  "description": "Describes what the camera sees when you press the button.",
+  "version": "0.1.0",
+  "sdkVersion": "0.1.0",
+  "entry": "main.js",
+  "author": "You",
+  "permissions": [
+    "camera.capture",
+    "ai.vision",
+    "audio.speak"
+  ],
+  "events": [
+    "button.pressed"
+  ],
+  "requirements": {
+    "capabilities": [
+      "camera.capture"
+    ],
+    "ai": [
+      "vision.analyze"
+    ]
+  },
+  "resources": {
+    "memoryMB": 32,
+    "backgroundExecution": false,
+    "networkAccess": false
+  },
+  "icon": {
+    "symbol": "spark",
+    "color": "#C6F36B"
+  }
+}

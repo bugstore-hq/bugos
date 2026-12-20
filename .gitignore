@@ -1,0 +1,7 @@
+node_modules/
+.bugos/
+dist/
+bug-store/registry/
+.DS_Store
+ort.pom
+docs/PRD.md

@@ -1,0 +1,33 @@
+[
+  {
+    "id": "resistor",
+    "title": "Resistor on a workbench",
+    "file": "resistor.png",
+    "description": "A through-hole resistor lying on a green circuit board. Its colour bands are brown, black, red and gold, which is 1 kilo-ohm with 5 percent tolerance.",
+    "text": "",
+    "identify": { "name": "This looks like a carbon-film resistor, about 1 kilo-ohm", "confidence": 0.9, "facts": "Resistors limit current; the coloured bands encode the resistance value." }
+  },
+  {
+    "id": "sign",
+    "title": "Street sign (Spanish)",
+    "file": "sign.png",
+    "description": "A green rectangular sign with white capital letters, mounted above a pavement. It reads SALIDA DE EMERGENCIA.",
+    "text": "Salida de emergencia"
+  },
+  {
+    "id": "oak-leaf",
+    "title": "Leaf on paper",
+    "file": "oak-leaf.png",
+    "description": "A single green leaf with deep rounded lobes on a pale background.",
+    "text": "",
+    "identify": { "name": "This is probably an English oak leaf (Quercus robur)", "confidence": 0.86, "facts": "English oaks have leaves with rounded lobes and very short stalks, and can live for many centuries." }
+  },
+  {
+    "id": "mushroom",
+    "title": "Red mushroom in a forest",
+    "file": "mushroom.png",
+    "description": "A mushroom with a bright red cap covered in white warts and a white stem, growing on the forest floor.",
+    "text": "",
+    "identify": { "name": "This is likely a fly agaric (Amanita muscaria)", "confidence": 0.62, "facts": "It is a widespread woodland fungus that grows near birch and pine. It is poisonous." }
+  }
+]

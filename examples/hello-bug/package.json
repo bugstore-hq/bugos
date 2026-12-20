@@ -1,0 +1,14 @@
+{
+  "name": "bugos-app-hello-bug",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "bugos dev",
+    "build": "bugos build",
+    "deploy": "bugos deploy"
+  },
+  "dependencies": {
+    "@bugos/sdk": "0.1.0"
+  }
+}
