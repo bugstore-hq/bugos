@@ -233,3 +233,7 @@ The simulated protocol link is in-process, so pairing authentication and transpo
 | `android/` | Android host: `core` (Kotlin services and QuickJS runtime) and `app` (phone app) |
 | `scripts/` | `export-android.ts`: builds the first-party apps into the Android project |
 | `firmware/`, `hardware/`, `bug-store/`, `models/` | Reserved for work not yet started |
+
+## Licence
+
+Apache-2.0; see [LICENSE](LICENSE). It covers this repository's code. Apps submitted to Bugstore stay under their developers' own terms, and the licence gives no right to use the Bug or Bugstore names.
