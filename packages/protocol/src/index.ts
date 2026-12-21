@@ -236,22 +236,64 @@ export type Block =
   | { type: "camera" }
   /** The action button. Tap, double-tap and hold arrive as `button.pressed`. */
   | { type: "trigger"; label?: string; hints?: string[] }
-  | { type: "text"; text: string; style?: "title" | "body" | "caption" | "result" }
+  | { type: "text"; text: string; style?: "title" | "body" | "caption" | "result" | "hero" }
   | { type: "status"; text: string; busy?: boolean }
   /** A captured image, by handle. */
   | { type: "image"; image: { kind: "image"; id: string } }
-  | { type: "list"; items: { title: string; subtitle?: string }[] }
+  /**
+   * Rows. A row with an `id` can be tapped (`ui.action` with that id); `trailing` is a short note at its
+   * end; `remove` puts a small delete control on it, which sends `ui.action` with that id instead.
+   */
+  | { type: "list"; items: { title: string; subtitle?: string; id?: string; trailing?: string; remove?: string }[] }
   /** Buttons. A tap arrives as `ui.action` with `actionId`. */
   | { type: "actions"; items: { id: string; label: string; style?: "primary" | "secondary" }[] }
   /** Pick one. A change arrives as `ui.action` with `actionId` = `id` and `value`. */
-  | { type: "choice"; id: string; label?: string; value: string; options: { value: string; label: string }[] };
+  | { type: "choice"; id: string; label?: string; value: string; options: { value: string; label: string }[] }
+  /**
+   * A conversation. The screen stays scrolled to the newest message. An assistant's text is drawn as
+   * Markdown (headings, lists, bold, code). `sources` are pages it used, which the user can open;
+   * `actions` are small buttons under it; `pending` shows it as still being written.
+   */
+  | { type: "messages"; items: ChatMessage[] }
+  /** A box to type in, kept at the bottom of the screen. Sending arrives as `ui.action` with `actionId` = `id` and the text as `value`. */
+  /**
+   * With `attach`, the user can add photos and text files to what they send; they arrive as
+   * `attachments` on the same `ui.action`, and the text may then be empty.
+   */
+  | { type: "input"; id: string; placeholder?: string; label?: string; busy?: boolean; attach?: boolean };
+
+/** Something the user attached in an input. An image is a handle, as from the camera; a file is its text. */
+export type Attachment =
+  | { kind: "image"; name: string; image: { kind: "image"; id: string; mime: string; size: number; deviceId: string } }
+  | { kind: "file"; name: string; mime: string; text: string; truncated: boolean };
+
+export const ATTACH_LIMITS = { count: 4, bytes: 8_000_000, text: 20_000 };
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  note?: string;
+  sources?: { title: string; url: string }[];
+  actions?: { id: string; label: string }[];
+  pending?: boolean;
+  /** The text is an answer still being written: drawn as the answer so far. */
+  streaming?: boolean;
+  /** What the user attached to this message. An `image` handle is drawn as a thumbnail for as long as the app keeps showing it. */
+  attachments?: { name: string; image?: { kind: "image"; id: string } }[];
+}
+
+export const TOOLBAR_ICONS = ["plus", "list", "edit", "trash", "search", "spark"] as const;
 
 export interface Screen {
   title?: string;
+  /** Up to three buttons in the screen's header. A tap arrives as `ui.action` with the button's id. */
+  toolbar?: { id: string; icon: (typeof TOOLBAR_ICONS)[number]; label: string }[];
+  /** When set, going back sends `ui.action` with this id instead of leaving the app: for an app's own inner screens. */
+  back?: string;
   blocks: Block[];
 }
 
-export const SCREEN_LIMITS = { blocks: 30, text: 4000, items: 50, label: 80 };
+export const SCREEN_LIMITS = { blocks: 30, text: 8000, items: 50, label: 80, input: 4000 };
 
 /** Returns the reason a screen is not valid, or null. Hosts call this on every `ui.render`. */
 export function screenProblem(screen: unknown): string | null {
@@ -260,6 +302,11 @@ export function screenProblem(screen: unknown): string | null {
   const opt = (v: unknown, max: number) => v === undefined || str(v, max);
   if (typeof s !== "object" || s === null || !Array.isArray(s.blocks)) return "a screen needs a list of blocks";
   if (!opt(s.title, SCREEN_LIMITS.label)) return "title is too long";
+  if (!opt(s.back, 40)) return "back must be an action id";
+  if (s.toolbar !== undefined) {
+    if (!Array.isArray(s.toolbar) || s.toolbar.length > 3) return "a toolbar has up to three buttons";
+    if (s.toolbar.some((t: any) => typeof t !== "object" || t === null || !str(t.id, 40) || !str(t.label, 40) || !TOOLBAR_ICONS.includes(t.icon))) return "each toolbar button needs an id, a label and a known icon";
+  }
   if (s.blocks.length > SCREEN_LIMITS.blocks) return `a screen can have at most ${SCREEN_LIMITS.blocks} blocks`;
   for (const b of s.blocks as any[]) {
     if (typeof b !== "object" || b === null) return "a block must be an object";
@@ -272,7 +319,7 @@ export function screenProblem(screen: unknown): string | null {
         break;
       case "text":
         if (!str(b.text, SCREEN_LIMITS.text)) return "text block needs text";
-        if (b.style !== undefined && !["title", "body", "caption", "result"].includes(b.style)) return `unknown text style "${b.style}"`;
+        if (b.style !== undefined && !["title", "body", "caption", "result", "hero"].includes(b.style)) return `unknown text style "${b.style}"`;
         break;
       case "status":
         if (!str(b.text, 200)) return "status block needs text";
@@ -282,7 +329,7 @@ export function screenProblem(screen: unknown): string | null {
         break;
       case "list":
         if (!Array.isArray(b.items) || b.items.length > SCREEN_LIMITS.items) return "list has too many items";
-        if (b.items.some((i: any) => typeof i !== "object" || i === null || !str(i.title, 500) || !opt(i.subtitle, 500))) return "list items need a title";
+        if (b.items.some((i: any) => typeof i !== "object" || i === null || !str(i.title, 500) || !opt(i.subtitle, 500) || !opt(i.id, 40) || !opt(i.trailing, 40) || !opt(i.remove, 40))) return "list items need a title";
         break;
       case "actions":
         if (!Array.isArray(b.items) || b.items.length === 0 || b.items.length > 6) return "actions need one to six buttons";
@@ -294,15 +341,28 @@ export function screenProblem(screen: unknown): string | null {
         if (b.options.some((o: any) => typeof o !== "object" || o === null || !str(o.value, 40) || !str(o.label, 40))) return "each option needs a value and a label";
         if (!b.options.some((o: any) => o.value === b.value)) return "choice value must be one of its options";
         break;
+      case "messages":
+        if (!Array.isArray(b.items) || b.items.length > SCREEN_LIMITS.items) return "messages has too many items";
+        if (b.items.some((i: any) => typeof i !== "object" || i === null || !["user", "assistant"].includes(i.role) || !str(i.text, SCREEN_LIMITS.text) || !opt(i.note, 200))) return "each message needs a role and text";
+        for (const i of b.items as any[]) {
+          if (i.sources !== undefined && (!Array.isArray(i.sources) || i.sources.length > 8 || i.sources.some((x: any) => typeof x !== "object" || x === null || !str(x.title, 200) || !str(x.url, 500) || !/^https:\/\//.test(x.url)))) return "message sources need a title and an https address";
+          if (i.attachments !== undefined && (!Array.isArray(i.attachments) || i.attachments.length > ATTACH_LIMITS.count || i.attachments.some((x: any) => typeof x !== "object" || x === null || !str(x.name, 120) || (x.image !== undefined && (typeof x.image !== "object" || x.image === null || typeof x.image.id !== "string"))))) return "message attachments need a name";
+          if (i.actions !== undefined && (!Array.isArray(i.actions) || i.actions.length > 3 || i.actions.some((x: any) => typeof x !== "object" || x === null || !str(x.id, 40) || !str(x.label, 40)))) return "message actions need an id and a label";
+        }
+        break;
+      case "input":
+        if (!str(b.id, 40) || !opt(b.placeholder, SCREEN_LIMITS.label) || !opt(b.label, 20)) return "input needs an id";
+        break;
       default:
         return `unknown block type "${b.type}"`;
     }
   }
+  if ((s.blocks as any[]).filter((b) => b.type === "input").length > 1) return "a screen can have one input";
   return null;
 }
 
 /** True if the screen has controls that report back through `ui.action`. */
 export function screenIsInteractive(screen: Screen): boolean {
-  return screen.blocks.some((b) => b.type === "actions" || b.type === "choice");
+  return !!screen.back || !!screen.toolbar?.length || screen.blocks.some((b) => b.type === "actions" || b.type === "choice" || b.type === "input" || (b.type === "list" && b.items.some((i) => i.id || i.remove)) || (b.type === "messages" && b.items.some((i) => i.actions?.length)));
 }
 

@@ -51,7 +51,8 @@ object OpenAiChat {
                 else -> throw BugOSException(ErrorCode.MODEL_NOT_INSTALLED, "$displayName does not provide $capability")
             }
         }
-        val body = buildJsonObject { put("model", modelName); put("messages", messages); put("stream", false); put("max_tokens", 512) }.toString().toByteArray()
+        val streaming = input.onText != null && capability == "text.chat"
+        val body = buildJsonObject { put("model", modelName); put("messages", messages); put("stream", streaming); put("max_tokens", 1024) }.toString().toByteArray()
         val connection = (URL("$endpoint/chat/completions").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 8000; readTimeout = timeoutMs
             setRequestProperty("content-type", "application/json")
@@ -63,8 +64,23 @@ object OpenAiChat {
                 val detail = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() }?.take(200) }.getOrNull().orEmpty()
                 throw BugOSException(ErrorCode.INFERENCE_FAILED, "$displayName returned an error (${connection.responseCode}). $detail".trim())
             }
-            val reply = Json.parseToJsonElement(connection.inputStream.bufferedReader().use { it.readText() }).jsonObject
-            val text = reply["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty().trim()
+            val text = if (streaming) {
+                // Server-sent events: one "data: {...}" line per piece, then "data: [DONE]".
+                val soFar = StringBuilder()
+                connection.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        val data = line.removePrefix("data:").trim()
+                        if (!line.startsWith("data:") || data == "[DONE]" || data.isEmpty()) continue
+                        val piece = runCatching { Json.parseToJsonElement(data).jsonObject["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull() ?: continue
+                        soFar.append(piece)
+                        input.onText?.invoke(soFar.toString())
+                    }
+                }
+                soFar.toString().trim()
+            } else {
+                val reply = Json.parseToJsonElement(connection.inputStream.bufferedReader().use { it.readText() }).jsonObject
+                reply["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty().trim()
+            }
             buildJsonObject { put("text", text); if (capability == "text.translate") { put("from", j.text("from") ?: "auto"); put("to", j.text("to")) } }
         } catch (e: IOException) {
             throw BugOSException(ErrorCode.INFERENCE_FAILED, "Couldn't reach $displayName: ${e.message}")

@@ -1,0 +1,29 @@
+{
+  "id": "com.localml.chat",
+  "name": "Chat",
+  "description": "Talk to any language model on this phone. It keeps your conversations, remembers what you tell it, reads photos and files, and looks things up when it does not know.",
+  "version": "1.2.0",
+  "sdkVersion": "0.1.0",
+  "entry": "main.js",
+  "author": "LocalML",
+  "permissions": ["ai.text", "ai.vision", "storage.private", "network"],
+  "events": ["ui.action", "settings.changed"],
+  "requirements": { "capabilities": [], "ai": ["text.chat"], "optionalAi": ["vision.analyze"] },
+  "resources": { "memoryMB": 32, "backgroundExecution": false, "networkAccess": true },
+  "icon": { "symbol": "chat", "color": "#8FB8FF" },
+  "setup": {
+    "highlights": [
+      { "title": "Any model you have", "text": "Chat uses the language models in your library. Switch between them at the top of the conversation." },
+      { "title": "Photos and files", "text": "Attach a photo or a text file and ask about it. Photos are described by a vision model on this phone; files are read as text." },
+      { "title": "It remembers you", "text": "Tell it something about yourself and it keeps that for later chats. You can see and delete everything it remembers." },
+      { "title": "It looks things up", "text": "When the model is not sure, it can search the web and read pages before answering, and it shows you where the answer came from. Turn this off in Chat's settings and nothing leaves this phone." }
+    ]
+  },
+  "settings": [
+    { "key": "web", "type": "toggle", "label": "Let the model search the web", "description": "It decides when to. The search goes to the service set in Bug's settings, and pages it reads are fetched from this phone.", "default": true },
+    { "key": "code", "type": "toggle", "label": "Let the model run calculations", "description": "Small pieces of JavaScript, run in an isolated engine with no network or files.", "default": true },
+    { "key": "instructions", "type": "text", "label": "Instructions for the model", "description": "Added to every conversation, for example how to answer or what to call you.", "default": "", "placeholder": "Keep answers short." },
+    { "key": "memory", "type": "toggle", "label": "Remember things about me", "description": "Facts you tell it are kept on this phone and given to the model in later chats. See and delete them under Chats, then Memory.", "default": true },
+    { "key": "remember", "type": "toggle", "label": "Keep my chats", "description": "Saved on this phone only. Turning this off deletes the saved ones.", "default": true }
+  ]
+}

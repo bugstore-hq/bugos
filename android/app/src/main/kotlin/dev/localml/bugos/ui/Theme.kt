@@ -177,7 +177,7 @@ fun Hairline() = Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp)
 @Composable
 fun ListRow(
     title: String, modifier: Modifier = Modifier, subtitle: String? = null, titleColor: Color = Ink.Text, value: String? = null, chevron: Boolean = false,
-    leading: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null, titleLines: Int = Int.MAX_VALUE, trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = 13.dp),
@@ -185,7 +185,7 @@ fun ListRow(
     ) {
         if (leading != null) { leading(); Spacer(Modifier.width(13.dp)) }
         Column(Modifier.weight(1f)) {
-            Text(title, style = Type.Body.copy(color = titleColor, fontSize = 16.sp))
+            Text(title, style = Type.Body.copy(color = titleColor, fontSize = 16.sp), maxLines = titleLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, Modifier.padding(top = 1.dp), style = Type.Small)
         }
         if (value != null) Text(value, Modifier.padding(start = 10.dp), style = Type.Body.copy(color = Ink.Dim))

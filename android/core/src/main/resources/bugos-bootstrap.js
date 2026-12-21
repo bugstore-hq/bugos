@@ -52,7 +52,27 @@
     camera: { capture: api("camera.capture") },
     microphone: { record: api("microphone.record") },
     ai: {
-      chat: api("ai.chat"),
+      chat: (() => {
+        // Streaming: the callback cannot cross to the host, so while the answer is being written
+        // this side keeps asking the host for the text so far.
+        let seq = 0;
+        return async (request) => {
+          if (!request || typeof request.onText !== "function") return call("ai.chat", request);
+          const id = "s" + ++seq;
+          let done = false;
+          const answer = call("ai.chat", { prompt: request.prompt, system: request.system, model: request.model, stream: id });
+          (async () => {
+            let v = 0;
+            while (!done) {
+              const next = await call("ai.chat.next", id, v).catch(() => null);
+              if (done || !next) break;
+              if (next.v !== v && typeof next.text === "string") { v = next.v; try { request.onText(next.text); } catch (_) {} }
+            }
+          })();
+          try { return await answer; } finally { done = true; }
+        };
+      })(),
+      models: api("ai.models"),
       translate: api("ai.translate"),
       embed: api("ai.embed"),
       vision: { analyze: api("ai.vision.analyze"), ocr: api("ai.vision.ocr") },
@@ -64,6 +84,8 @@
     notifications: { show: api("notifications.show") },
     ui: { render: api("ui.render"), show: api("ui.show") },
     settings: { get: api("settings.get"), all: api("settings.all"), set: api("settings.set") },
+    code: { run: api("code.run") },
+    web: { search: api("web.search") },
     network: { fetch: api("network.fetch") },
   };
 

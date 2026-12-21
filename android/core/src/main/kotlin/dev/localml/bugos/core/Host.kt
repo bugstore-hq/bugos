@@ -8,6 +8,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -71,6 +75,7 @@ data class DeviceSnapshot(val info: DeviceInfo, val connected: Boolean, val reco
 data class HostSnapshot(
     val activeAppId: String? = null,
     val offlineMode: Boolean = true,
+    val searchUrl: String = "",
     val developerMode: Boolean = false,
     val devices: List<DeviceSnapshot> = emptyList(),
     val apps: List<AppSnapshot> = emptyList(),
@@ -96,7 +101,18 @@ class BugOSHost(
     /** Public keys (base64 SPKI) whose packages are trusted. */
     private val trustedKeys: Set<String> = emptySet(),
     private val executionLimitMs: Long = 2000,
+    /** How apps with the network permission reach the internet. */
+    private val web: WebFetcher = PublicWeb,
+    /** How the host reaches the user's own search service. */
+    private val searchWeb: WebFetcher = DirectWeb,
+    /** Runs code for `code.run`. The Android app passes a process-isolated engine where the device has one. */
+    private val code: CodeRunner = QuickJsRunner,
 ) {
+    /** The SearXNG server behind `web.search`. Set by the user in Settings, never by an app. */
+    @Volatile var searchUrl: String = ""
+        private set
+    /** Search that runs on this device, used when no address is set: returns where to ask, or null when it is not installed. */
+    @Volatile var localSearch: (suspend () -> String?)? = null
     /** Developer keys the user's Bugstore repositories vouch for, on top of the keys built in. Declared before the apps are loaded, which reads it. */
     @Volatile private var vouched: Set<String> = emptySet()
 
@@ -122,6 +138,7 @@ class BugOSHost(
     private val reviewed = HashSet<String>()
     private val settings = HashMap<String, MutableMap<String, JsonElement>>() // appId → key → value; defaults live in the manifest
     private val media = HashMap<String, StoredMedia>()
+    private val streams = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<Pair<Int, String>>>()
     private val focus = HashMap<String, String>() // appId → device the user last used with it
     private val activity = ArrayDeque<ActivityEntry>()
     private val notifications = ArrayDeque<Notification>()
@@ -201,6 +218,7 @@ class BugOSHost(
         _state.value = HostSnapshot(
             activeAppId = activeAppId,
             offlineMode = ai.offlineMode,
+            searchUrl = searchUrl,
             developerMode = developerMode,
             devices = devices.devices.values.map { DeviceSnapshot(it.info, it.connected, it.recording) },
             apps = apps.values.map { a ->
@@ -378,6 +396,13 @@ class BugOSHost(
 
     suspend fun setOfflineMode(enabled: Boolean) = withContext(ctx) { ai.offlineMode = enabled; changed() }
 
+    /** The address of the user's search service, or empty for none. */
+    suspend fun setSearchUrl(url: String) = withContext(ctx) {
+        val u = url.trim().trimEnd('/')
+        if (u.isNotEmpty() && !Regex("^https?://[^/\\s]+(/[^\\s]*)?$").matches(u)) fail(ErrorCode.INVALID_REQUEST, "A search service address starts with http:// or https://")
+        searchUrl = u; changed()
+    }
+
     suspend fun startApp(appId: String) = withContext(ctx) { startLocked(appId) }
 
     private suspend fun startLocked(appId: String) {
@@ -471,9 +496,34 @@ class BugOSHost(
     }
 
     /** A tap on a button, or a new pick in a choice, on an app's screen. */
-    suspend fun uiAction(appId: String, actionId: String, value: String? = null) = withContext(ctx) {
-        if (app(appId).screen?.accepts(actionId, value) != true) fail(ErrorCode.INVALID_REQUEST, "Unknown action")
-        bus.publish("ui.action", buildJsonObject { put("actionId", actionId); if (value != null) put("value", value) }, appId)
+    suspend fun uiAction(appId: String, actionId: String, value: String? = null, picked: List<Picked> = emptyList()) = withContext(ctx) {
+        if (app(appId).screen?.accepts(actionId, value, picked.size) != true) fail(ErrorCode.INVALID_REQUEST, if (picked.isEmpty()) "Unknown action" else "That can't be sent here")
+        val attachments = picked.map { attach(appId, it) }
+        bus.publish("ui.action", buildJsonObject {
+            put("actionId", actionId); if (value != null) put("value", value)
+            if (attachments.isNotEmpty()) put("attachments", JsonArray(attachments))
+        }, appId)
+    }
+
+    /** Turns what the user picked into what the app receives: an image handle, or a file's text. */
+    private fun attach(appId: String, p: Picked): JsonObject {
+        val name = p.name.filter { it >= ' ' }.take(120).ifEmpty { "file" }
+        val b = p.bytes
+        if (b.size > MAX_ATTACHMENT_BYTES) fail(ErrorCode.INVALID_REQUEST, "$name is too large")
+        fun starts(vararg sig: Int) = b.size >= sig.size && sig.indices.all { b[it] == sig[it].toByte() }
+        val image = when {
+            starts(0xFF, 0xD8) -> "image/jpeg"
+            starts(0x89, 0x50, 0x4E, 0x47) -> "image/png"
+            starts(0x52, 0x49, 0x46, 0x46) && b.size > 12 && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP" -> "image/webp"
+            else -> null
+        }
+        if (image != null) return buildJsonObject {
+            put("kind", "image"); put("name", name)
+            put("image", buildJsonObject { put("kind", "image"); put("id", putMedia(appId, "image", Media(b, image))); put("mime", image); put("size", b.size); put("deviceId", "user") })
+        }
+        val text = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(b)).toString() }.getOrNull()
+        if (text == null || '\u0000' in text) fail(ErrorCode.INVALID_REQUEST, "$name is not a photo or a text file")
+        return buildJsonObject { put("kind", "file"); put("name", name); put("mime", p.mime.take(80).ifEmpty { "text/plain" }); put("text", text.take(MAX_ATTACHMENT_TEXT)); put("truncated", text.length > MAX_ATTACHMENT_TEXT) }
     }
 
     suspend fun shutdown() = withContext(ctx) { apps.keys.toList().forEach { stopLocked(it) } }
@@ -522,8 +572,8 @@ class BugOSHost(
         }
         fun arg0(name: String, max: Int = 20_000) = str((args.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content, name, max)
         fun route(capability: String, preferred: String?) = devices.resolve(capability, preferred, focus[appId])
-        suspend fun infer(capability: String, input: AiInput): JsonObject =
-            ai.request(capability, input, owner = appId, priority = if (appId == activeAppId) 10 else 0, timeoutMs = 180_000) // a cold start loads the model first
+        suspend fun infer(capability: String, input: AiInput, model: String? = null): JsonObject =
+            ai.request(capability, input, owner = appId, priority = if (appId == activeAppId) 10 else 0, timeoutMs = 180_000, model = model) // a cold start loads the model first
 
         when (method) {
             "log" -> {
@@ -575,7 +625,30 @@ class BugOSHost(
             }
             "haptics.vibrate" -> { need("haptics"); route("haptics", a0.text("device")).request("haptic.trigger"); null }
 
-            "ai.chat" -> { need("ai.text"); infer("text.chat", AiInput(buildJsonObject { put("prompt", str(a0.text("prompt"), "prompt")); a0.text("system")?.let { put("system", it) } })) }
+            "ai.chat" -> {
+                need("ai.text")
+                val model = a0.text("model")?.let { str(it, "model", 200) }
+                val used = ai.modelFor("text.chat", model)?.id.orEmpty()
+                // Streaming: the text so far is kept here, and the app's side collects it with "ai.chat.next".
+                val key = a0.text("stream")?.takeIf { it.length <= 40 }?.let { "$appId/$it" }
+                val flow = key?.let { k -> MutableStateFlow(0 to "").also { streams[k] = it } }
+                val onText: ((String) -> Unit)? = flow?.let { f -> { text -> f.update { (it.first + 1) to text.take(20_000) } } }
+                val r = try {
+                    infer("text.chat", AiInput(buildJsonObject { put("prompt", str(a0.text("prompt"), "prompt")); a0.text("system")?.let { put("system", it) } }, onText = onText), model)
+                } finally {
+                    if (key != null) { streams.remove(key); flow?.value = -1 to "" }
+                }
+                JsonObject(r + ("model" to JsonPrimitive(used)))
+            }
+            "ai.chat.next" -> {
+                need("ai.text")
+                val flow = streams["$appId/${arg0("stream", 40)}"]
+                val seen = (args.getOrNull(1) as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+                val now = flow?.let { f -> withTimeoutOrNull(10_000) { f.first { it.first != seen } } ?: f.value }
+                if (now == null || now.first < 0) JsonNull
+                else { delay(50); flow.value.takeIf { it.first >= 0 }?.let { buildJsonObject { put("v", it.first); put("text", it.second) } } ?: JsonNull } // gather a few words per redraw
+            }
+            "ai.models" -> { need("ai.text"); buildJsonArray { for (m in ai.modelsFor("text.chat")) add(buildJsonObject { put("id", m.id); put("name", m.name); put("offline", m.offline) }) } }
             "ai.translate" -> { need("ai.text"); infer("text.translate", AiInput(buildJsonObject { put("text", str(a0.text("text"), "text")); put("to", str(a0.text("to"), "to", 20)); a0.text("from")?.let { put("from", it) } })) }
             "ai.embed" -> { need("ai.embed"); infer("text.embed", AiInput(buildJsonObject { put("text", str(a0.text("text"), "text")) })) }
             "ai.vision.analyze" -> { need("ai.vision"); infer("vision.analyze", AiInput(buildJsonObject { put("prompt", str(a0.text("prompt"), "prompt")) }, image = getMedia(appId, a0["image"], "image"))) }
@@ -595,7 +668,12 @@ class BugOSHost(
                 _events.tryEmit(HostEvent.Notified(n)); changed(); null
             }
             "ui.render" -> {
-                val screen = parseScreen(args.getOrNull(0)) { handle -> getMedia(appId, handle, "image") }
+                // A message's picture stays for as long as the app keeps showing it, though its handle has run out.
+                val shown = app.screen?.blocks.orEmpty().filterIsInstance<Block.Messages>().flatMap { it.items }.flatMap { it.attachments }
+                val screen = parseScreen(args.getOrNull(0), thumb = { handle ->
+                    val id = ((handle as? JsonObject)?.get("id") as? JsonPrimitive)?.content
+                    shown.firstOrNull { it.id != null && it.id == id }?.media ?: getMedia(appId, handle, "image")
+                }) { handle -> getMedia(appId, handle, "image") }
                 if (screen.interactive && "ui.action" !in app.manifest.events) fail(ErrorCode.PERMISSION_DENIED, "Screens with buttons or choices need \"ui.action\" in the manifest's events")
                 app.screen = screen
                 changed(); null
@@ -619,9 +697,48 @@ class BugOSHost(
             "settings.get" -> setting(app.manifest, arg0("key", 40))
             "settings.all" -> buildJsonObject { app.manifest.settings.forEach { put(it.key, setting(app.manifest, it.key)) } }
             "settings.set" -> { writeSetting(app, arg0("key", 40), args.getOrNull(1) ?: JsonNull); null }
+            "code.run" -> buildJsonObject { put("result", code.run(arg0("source", 20_000))) }
+            "web.search" -> {
+                need("network")
+                if (ai.offlineMode) fail(ErrorCode.OFFLINE_REQUIRED, "BugOS is in offline mode")
+                val base = searchUrl.ifEmpty { localSearch?.invoke() ?: fail(ErrorCode.CAPABILITY_UNAVAILABLE, "Web search is not set up") }
+                val query = arg0("query", 300)
+                val data = try {
+                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        searchWeb.fetch(WebRequest("$base/search?format=json&q=" + java.net.URLEncoder.encode(query, "UTF-8"), headers = mapOf("Accept" to "application/json")))
+                    }
+                    if (r.status != 200) error(r.status.toString())
+                    Json.parseToJsonElement(r.body) as JsonObject
+                } catch (e: Exception) {
+                    fail(ErrorCode.CAPABILITY_UNAVAILABLE, "The search service did not answer (${e.message})")
+                }
+                note(ActivityEntry(now(), appId, "search", detail = query.take(80)))
+                fun clean(v: JsonElement?, max: Int) = ((v as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "").replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim().take(max)
+                buildJsonArray {
+                    (data["results"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                        .map { Triple(clean(it["title"], 200), clean(it["url"], 500), clean(it["content"], 600)) }
+                        .filter { (title, url) -> title.isNotEmpty() && Regex("^https?://").containsMatchIn(url) }
+                        .take(6).forEach { (title, url, text) -> add(buildJsonObject { put("title", title); put("url", url); put("text", text) }) }
+                }
+            }
             "network.fetch" -> {
                 need("network") // SEC-006: default-deny
-                fail(ErrorCode.OFFLINE_REQUIRED, "Network access for apps is not available on this host yet")
+                if (ai.offlineMode) fail(ErrorCode.OFFLINE_REQUIRED, "BugOS is in offline mode")
+                val url = arg0("url", 2000)
+                val init = args.getOrNull(1) as? JsonObject ?: JsonObject(emptyMap())
+                val method = (init.text("method") ?: "GET").uppercase()
+                if (method != "GET" && method != "POST") fail(ErrorCode.INVALID_REQUEST, "Only GET and POST requests are allowed")
+                val headers = (init["headers"] as? JsonObject).orEmpty().entries.take(20).mapNotNull { (k, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.let { k to it.content } }.toMap()
+                val body = init.text("body")?.also { if (it.length > 100_000) fail(ErrorCode.INVALID_REQUEST, "The request body is too large") }
+                val response = try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { web.fetch(WebRequest(url, method, headers, body)) }
+                } catch (e: BugOSException) {
+                    throw e
+                } catch (e: Exception) {
+                    fail(ErrorCode.CAPABILITY_UNAVAILABLE, "Could not reach ${runCatching { java.net.URI(url).host }.getOrNull() ?: "the website"}")
+                }
+                note(ActivityEntry(now(), appId, "network", detail = runCatching { java.net.URI(url).host }.getOrNull()))
+                buildJsonObject { put("status", response.status); put("body", response.body.take(PublicWeb.MAX_BODY)) }
             }
             else -> fail(ErrorCode.INVALID_REQUEST, "Unknown API \"$method\"")
         }

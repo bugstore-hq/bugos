@@ -312,7 +312,8 @@ private fun Runtimes(ui: Ui, state: HostSnapshot) {
                 val version = ui.app.llama.check()
                 val gpus = ui.app.llama.devices()
                 true to "Works on this phone  ·  version $version  ·  " + if (gpus.isEmpty()) "runs on the CPU" else "uses the GPU (${gpus.joinToString { it.substringBefore(" (").substringAfter(": ") }})"
-            } else true to "Works on this phone  ·  version ${ui.app.whisper.check()}  ·  runs on the CPU"
+            } else if (id == dev.localml.bugos.core.SEARCH_RUNTIME) true to "Works on this phone  ·  ${ui.app.search.check()}  ·  starts when an app first searches"
+            else true to "Works on this phone  ·  version ${ui.app.whisper.check()}  ·  runs on the CPU"
         } catch (e: Exception) { false to (e.message ?: "It did not start.") }
         dev.localml.bugos.BugLog.write("runtimes", "$id check: ${checks[id]}")
     } }
@@ -321,7 +322,7 @@ private fun Runtimes(ui: Ui, state: HostSnapshot) {
     LaunchedEffect(installed, changed) { for (id in installed) check(id) }
     Page("Runtimes", onBack = { ui.back() }, backLabel = "Models") {
         Text(
-            "A runtime is the engine that runs a kind of model. One is built into Bug. The others are not part of the app: each is downloaded from its publisher's official release only if you install it here, is checked against a known checksum, and can be removed at any time.",
+            "A runtime is an engine Bug can use: most run a kind of model, one runs web search. One is built into Bug. The others are not part of the app: each is downloaded only if you install it here, is checked against a known checksum, and can be removed at any time.",
             Modifier.padding(start = 4.dp, end = 4.dp, bottom = 18.dp), style = Type.Small.copy(color = Ink.Dim),
         )
         Group("Built in") {
@@ -355,7 +356,7 @@ private fun Runtimes(ui: Ui, state: HostSnapshot) {
                         Text("Installed  ·  ${ModelStore.gb(ui.app.runtimes.usedBytes(spec.id))}" + if (users > 0) "  ·  $users model${if (users == 1) "" else "s"} use it" else "", style = Type.Small.copy(color = Ink.Lime))
                         checks[spec.id]?.let { (ok, text) -> Text(text, Modifier.padding(top = 6.dp), style = Type.Small.copy(color = if (ok) Ink.Dim else Ink.Red)) }
                         if (confirm == spec.id) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            PressButton("Remove", ButtonKind.Ghost, Modifier.weight(1f)) { confirm = null; ui.run { if (spec.id == "llamacpp") ui.app.llama.unload() else ui.app.whisper.unload(); ui.app.runtimes.remove(spec.id) } }
+                            PressButton("Remove", ButtonKind.Ghost, Modifier.weight(1f)) { confirm = null; ui.run { when (spec.id) { "llamacpp" -> ui.app.llama.unload(); dev.localml.bugos.core.SEARCH_RUNTIME -> ui.app.search.stop(); else -> ui.app.whisper.unload() }; ui.app.runtimes.remove(spec.id) } }
                             PressButton("Keep", modifier = Modifier.weight(1f)) { confirm = null }
                         } else Text(
                             "Remove", Modifier.padding(top = 12.dp).clickableText { confirm = spec.id }, style = Type.Small.copy(color = Ink.Red, fontWeight = FontWeight.SemiBold),

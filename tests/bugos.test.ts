@@ -693,3 +693,227 @@ test("a pull request to the catalogue may only add a well-formed submission", as
   assert.match(pull((d) => { const ref = submit(d, pkg("1.1.0", alice)).ref; writeFileSync(join(d, "submissions", ref, "package.bug"), "not a package"); }).problems.join(), /com\.alice\.notes-1\.1\.0: /);
   assert.match(pull((d) => { const ref = submit(d, pkg("1.1.0", alice)).ref; rmSync(join(d, "submissions", ref, "package.bug")); }).problems.join(), /needs both/);
 });
+
+test("the SDK turns a web page into Markdown a model can read", async () => {
+  const { htmlToMarkdown, parseToolCall } = await import("@bugos/sdk");
+  const page = `<!doctype html><html><head><title>Aconcagua &amp; friends</title><style>p{color:red}</style></head><body>
+    <nav><a href="/home">Home</a></nav><header><h1>Site name</h1></header>
+    <main><h1>Aconcagua</h1><p>It is the <b>highest</b> mountain in the <a href="/wiki/Americas">Americas</a>,
+    at 6,961&nbsp;metres.</p><ul><li>Range: Andes</li><li>First ascent: 1897</li></ul>
+    <pre><code>height = 6961 &lt; 7000</code></pre><script>track("x")</script>
+    <table><tr><td>Country</td><td>Argentina</td></tr></table><form><input name="q"></form></main>
+    <footer>Copyright</footer></body></html>`;
+  const { title, markdown } = htmlToMarkdown(page, "https://example.org/wiki/Aconcagua");
+  assert.equal(title, "Aconcagua & friends");
+  assert.equal(markdown, "# Aconcagua\n\nIt is the highest mountain in the [Americas](https://example.org/wiki/Americas), at 6,961 metres.\n\n- Range: Andes\n- First ascent: 1897\n\n```\nheight = 6961 < 7000\n```\n\nCountry | Argentina");
+  assert.equal(htmlToMarkdown("<p>No body tag, <i>still</i> fine</p>").markdown, "No body tag, still fine");
+
+  assert.deepEqual(parseToolCall('Sure!\n```json\n{"tool":"web_search","query":"a {b} \\"c\\""}\n```'), { tool: "web_search", args: { tool: "web_search", query: 'a {b} "c"' } });
+  assert.equal(parseToolCall("The answer is {42}."), null);
+  assert.equal(parseToolCall('{"tool": 5}'), null);
+});
+
+test("apps can run code in isolation and search the web through the user's search service", async () => {
+  const { host, run, phone } = await rig({ searchUrl: "http://search.test:8888/" });
+  const realFetch = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = (async (url: URL | string) => {
+    fetched.push(String(url));
+    return new Response(JSON.stringify({ results: [{ title: "<b>Aconcagua</b>", url: "https://example.org/a", content: "Highest  peak\nin the Americas." }, { title: "", url: "https://example.org/b" }, { title: "Bad link", url: "javascript:alert(1)" }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const out = async (body: string, over = {}) => { const n = phone.spoken.length; await run(pack(`const t = async (f) => { try { return JSON.stringify(await f()); } catch (e) { return e.code + ": " + e.message; } }; await ctx.audio.speak(await t(async () => { ${body} }));`, { id: "com.test.t" + Math.random().toString(36).slice(2, 8), ...over })); await until(() => phone.spoken.length > n); return phone.spoken.at(-1)!; };
+    // Isolated code: a value comes back; nothing of the app, the host or Node is reachable; runaway code is stopped.
+    assert.equal(await out(`return (await ctx.code.run("const a = [1, 2, 3]; a.reduce((x, y) => x + y) * 7")).result;`), '"42"');
+    assert.equal(await out(`return (await ctx.code.run("[typeof require, typeof process, typeof fetch, typeof ctx, typeof globalThis.setTimeout].join()")).result;`), '"undefined,undefined,undefined,undefined,undefined"');
+    assert.match(await out(`return await ctx.code.run("nope(");`), /^INVALID_REQUEST/);
+    assert.match(await out(`return await ctx.code.run("for (;;) {}");`), /^(INVALID_REQUEST|TIMEOUT)/);
+
+    // Search needs the network permission, is refused offline, and returns cleaned-up results only.
+    const net = { permissions: ["audio.speak", "network"], resources: { memoryMB: 32, backgroundExecution: false, networkAccess: true } };
+    assert.match(await out(`return await ctx.web.search("x");`), /^PERMISSION_DENIED/);
+    assert.match(await out(`return await ctx.web.search("x");`, net), /^OFFLINE_REQUIRED/);
+    host.ai.offlineMode = false;
+    assert.equal(await out(`return await ctx.web.search("tallest mountain");`, net), '[{"title":"Aconcagua","url":"https://example.org/a","text":"Highest peak in the Americas."}]');
+    assert.deepEqual(fetched, ["http://search.test:8888/search?format=json&q=tallest%20mountain"]);
+    assert.ok(host.snapshot().activity.some((a: { kind: string; detail?: string }) => a.kind === "search" && a.detail === "tallest mountain"));
+    // An app cannot use its own network access to reach this machine or the local network.
+    assert.match(await out(`return await ctx.network.fetch("https://localhost/x");`, net), /^INVALID_REQUEST: Apps can only reach public websites/);
+    assert.match(await out(`return await ctx.network.fetch("https://192.168.1.10/x");`, net), /^INVALID_REQUEST: Apps can only reach public websites/);
+    host.searchUrl = undefined;
+    assert.match(await out(`return await ctx.web.search("x");`, net), /^CAPABILITY_UNAVAILABLE: Web search is not set up/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("Chat lets the chosen model search, read a page and calculate before it answers", async () => {
+  const { host, run } = await rig({ searchUrl: "http://search.test:8888" });
+  // A scripted model: it asks for tools in turn, then answers from what they returned.
+  const asked: { model: string; prompt: string; system: string }[] = [];
+  host.ai.registerBackend({
+    id: "script",
+    async run(model, _cap, input: any) {
+      const prompt = String(input.prompt), system = String(input.system ?? "");
+      asked.push({ model: model.id, prompt, system });
+      const question = prompt.split("\n\nWhat you have found so far:")[0].split("\n").at(-1)!;
+      if (question === "Title:") return { text: '"A Scripted Title."' };
+      if (/vegetarian/.test(question) && !/remember\(/.test(prompt)) return { text: '{"tool":"remember","fact":"The user is vegetarian"}' };
+      if (/give up/.test(question)) return { text: /web_search\(/.test(prompt) ? "answered after being helped" : "I do not have access to real-time information. I recommend searching the web." };
+      if (!/tall/.test(question)) return { text: `plain answer to: ${question}` };
+      if (!/Do not use another tool/.test(system)) {
+        if (!/web_search\(/.test(prompt)) return { text: 'I should look that up.\n{"tool":"web_search","query":"Aconcagua height"}' };
+        if (!/web_fetch\(/.test(prompt)) return { text: '{"tool":"web_fetch","url":"r1"}' };
+        if (!/run_javascript\(/.test(prompt)) return { text: '{"tool":"run_javascript","code":"Math.round(6961 * 3.28084)"}' };
+      }
+      return { text: /6,961 metres/.test(prompt) && /returned:\n22838/.test(prompt) ? "Aconcagua is 6,961 metres, about 22,838 feet (example.org)." : "I could not find out." };
+    },
+  });
+  host.ai.registerModel({ id: "script-1", name: "Scripted", version: "1", capabilities: ["text.chat"], backend: "script", offline: true, license: "x" });
+  const id = await run((await buildApp(join(APPS, "chat"))).bytes);
+  const screen = () => host.snapshot().apps.find((a) => a.id === id)!.screen!;
+  const block = (type: string) => screen().blocks.find((b) => b.type === type) as any;
+  const messages = () => ((block("messages")?.items ?? []) as any[]).filter((m) => !m.pending && !m.streaming) as { role: string; text: string; note?: string; sources?: unknown; actions?: unknown; attachments?: any[] }[];
+  const texts = () => screen().blocks.map((b) => (b.type === "text" ? b.text : "")).join();
+  const say = async (text: string) => { const n = messages().length; await host.uiAction(id, "say", text); await until(() => messages().length === n + 2 && !block("input").busy, `an answer to "${text}"`); };
+
+  await until(() => !!block("input"));
+  assert.deepEqual(block("choice").options.map((o: { label: string }) => o.label), ["BugOS Mock Models", "Scripted"]);
+  await assert.rejects(host.uiAction(id, "say", "   "), /Nothing to send/);
+
+  // The first model answers by default; picking another switches, and earlier turns go along.
+  // A new chat offers things to try; tapping one sends it. The model can only be picked before the first message.
+  assert.equal(screen().title, "New chat");
+  assert.equal(block("list").items.length, 4);
+  await host.uiAction(id, "model", "1");
+  await until(() => block("choice").value === "1");
+  await host.uiAction(id, "model", "0");
+  await until(() => block("choice").value === "0");
+  // The answer is shown while it is being written, then replaced by the finished one.
+  await host.uiAction(id, "say", "hello");
+  await until(() => (block("messages")?.items ?? []).some((m: any) => m.streaming && /^\(mock model\)/.test(m.text)), "a streamed part of the answer");
+  await until(() => messages().length === 2 && !block("input").busy);
+  assert.equal(messages()[1].note, "BugOS Mock Models");
+  assert.deepEqual(messages()[1].actions, [{ id: "retry", label: "Try again" }]);
+  assert.equal(block("choice"), undefined);
+  await host.uiAction(id, "chats");
+  await until(() => screen().title === "Chats");
+  assert.equal(screen().back, "close");
+  await host.uiAction(id, "close");
+  await until(() => screen().title !== "Chats");
+  // Picking another model: start a new chat, pick, and say something.
+  await host.uiAction(id, "new");
+  await until(() => !!block("choice"));
+  await host.uiAction(id, "model", "1");
+  await until(() => block("choice").value === "1");
+  await say("hello again");
+  await until(() => screen().title === "A Scripted Title");
+  asked.length = 0;
+  await say("what is two plus two?");
+  assert.equal(messages()[3].text, "plain answer to: User: what is two plus two?");
+  assert.equal(messages()[3].note, "Scripted"); // it knew, so it used no tool
+  assert.match(asked[0].prompt, /Conversation so far:\nUser: hello again\nAssistant: /);
+  assert.match(asked[0].system, /"tool":"web_search".*\n.*"tool":"web_fetch".*\n.*"tool":"run_javascript".*\n.*"tool":"remember"/);
+
+  const realFetch = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = (async (url: URL | string) => {
+    fetched.push(String(url));
+    if (String(url).startsWith("http://search.test")) return new Response(JSON.stringify({ results: [{ title: "Aconcagua", url: "https://example.org/aconcagua", content: "Mountain in Argentina." }] }), { status: 200 });
+    return new Response("<html><head><title>Aconcagua facts</title></head><body><nav>menu</nav><article><h1>Aconcagua</h1><p>It stands 6,961 metres tall.</p></article></body></html>", { status: 200 });
+  }) as typeof fetch;
+  try {
+    // Offline mode: the model asks to search, is told it cannot, and the user is told why.
+    await say("how tall is Aconcagua?");
+    assert.deepEqual(fetched, []);
+    assert.match(texts(), /offline mode is on/);
+    assert.equal(messages().at(-1)!.text, "I could not find out.");
+
+    // Allowed: search, then read the page it picked, then calculate, then answer with its sources.
+    host.ai.offlineMode = false;
+    await say("how tall is Aconcagua in feet?");
+    assert.deepEqual(fetched, ["http://search.test:8888/search?format=json&q=Aconcagua%20height", "https://example.org/aconcagua"]);
+    assert.equal(messages().at(-1)!.text, "Aconcagua is 6,961 metres, about 22,838 feet (example.org).");
+    assert.equal(messages().at(-1)!.note, "Scripted · searched the web · read 1 page · ran a calculation");
+    assert.deepEqual(messages().at(-1)!.sources, [{ title: "Aconcagua", url: "https://example.org/aconcagua" }]);
+    assert.match(asked.at(-1)!.prompt, /web_search\(Aconcagua height\) returned:\nr1: Aconcagua \(example\.org\)\nMountain in Argentina\.\n\nweb_fetch\(r1\) returned:\nAconcagua facts\n# Aconcagua\n\nIt stands 6,961 metres tall\./);
+
+    // A model that says it cannot know, instead of searching, has the search done for it and then answers.
+    const before = fetched.length;
+    await say("give up on the tall tale");
+    assert.equal(fetched[before], "http://search.test:8888/search?format=json&q=give%20up%20on%20the%20tall%20tale");
+    assert.equal(messages().at(-1)!.text, "answered after being helped");
+    assert.equal(messages().at(-1)!.note, "Scripted · searched the web");
+
+    // With web search switched off in Chat's settings the model is not offered it at all.
+    host.setSetting(id, "web", false);
+    asked.length = 0;
+    await say("and how tall is K2?");
+    assert.doesNotMatch(asked[0].system, /web_search/);
+    assert.match(asked[0].system, /run_javascript/);
+    assert.equal(fetched.length, 3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // The conversation is kept across a restart, and "New chat" clears it.
+  const before = messages().length;
+  await host.stopApp(id);
+  await host.startApp(id);
+  await until(() => messages().length === before);
+  await host.uiAction(id, "new");
+  await until(() => !block("messages"));
+
+  // Memory: the model saves a fact it is told, the user's own "remember that" is kept word for word,
+  // and both are given to the model in a different conversation.
+  await say("I am vegetarian by the way");
+  assert.match(messages().at(-1)!.note!, /saved to memory/);
+  await say("remember that my dog is called Biscuit");
+  assert.match(messages().at(-1)!.note!, /saved to memory/);
+  await host.uiAction(id, "new");
+  await until(() => !block("messages"));
+  asked.length = 0;
+  await say("what should I cook?");
+  assert.match(asked[0].system, /What you know about the user:\n- The user is vegetarian\n- my dog is called Biscuit/);
+  await host.uiAction(id, "chats");
+  await until(() => screen().title === "Chats");
+  const lists = () => screen().blocks.filter((b) => b.type === "list") as any[];
+  assert.equal(lists()[0].items[0].subtitle, "2 things remembered about you");
+  await host.uiAction(id, "memory");
+  await until(() => screen().title === "Memory");
+  assert.deepEqual(lists()[0].items.map((i: any) => [i.title, i.remove]), [["The user is vegetarian", "forget:0"], ["my dog is called Biscuit", "forget:1"]]);
+  await host.uiAction(id, "forget:0");
+  await until(() => lists()[0].items.length === 1);
+  await host.uiAction(id, "chats"); // back
+
+  // Conversations: each is listed with its own title, opens with its own messages, and can be deleted.
+  await until(() => screen().title === "Chats");
+  const chats = () => lists()[1].items as { title: string; id: string; remove: string; subtitle?: string }[];
+  assert.equal(chats().length, 4);
+  assert.equal(chats()[0].subtitle, "Open now");
+  const other = chats().find((c) => c.title === "hello")!;
+  await host.uiAction(id, other.id);
+  await until(() => screen().title === "hello");
+  assert.deepEqual(messages().map((m) => m.text).slice(0, 1), ["hello"]);
+  await host.uiAction(id, "chats");
+  await until(() => screen().title === "Chats");
+  await host.uiAction(id, other.remove);
+  await until(() => chats().length === 3);
+  await host.uiAction(id, "new");
+  await until(() => screen().title === "New chat");
+
+  // Attachments: a text file is given to the model as text, a photo as what a vision model sees in it.
+  const attach = async (text: string, files: { name: string; bytes: Buffer }[]) => { const n = messages().length; await host.uiAction(id, "say", text, files); await until(() => messages().length === n + 2 && !block("input").busy, "an answer about an attachment"); };
+  asked.length = 0;
+  await attach("when is the launch?", [{ name: "notes.txt", bytes: Buffer.from("The launch is on Friday.") }]);
+  assert.match(asked[0].prompt, /\[Attached file "notes\.txt"\]\nThe launch is on Friday\.\n\[End of file\]\n\nwhen is the launch\?/);
+  assert.deepEqual(messages().at(-2)!.attachments, [{ name: "notes.txt" }]);
+  asked.length = 0;
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await attach("", [{ name: "photo.png", bytes: png }]);
+  assert.equal(messages().at(-2)!.text, "What is in this photo?");
+  assert.match(messages().at(-2)!.attachments![0].src, /^data:image\/png;base64,/);
+  assert.match(asked.find((a) => /Attached photo/.test(a.prompt))!.prompt, /\[Attached photo "photo\.png"\. A vision model describes it: .+\]/);
+  await assert.rejects(host.uiAction(id, "say", "x", [{ name: "a.bin", bytes: Buffer.from([0, 1, 2, 255, 254]) }]), /not a photo or a text file/);
+  await assert.rejects(host.uiAction(id, "say", "x", Array(5).fill({ name: "a.txt", bytes: Buffer.from("a") })), /At most 4/);
+});

@@ -101,8 +101,23 @@ class GemmaBackend(private val app: Application) : Backend {
             val began = System.currentTimeMillis()
             val conversation = engine!!.createConversation(config)
             val opened = System.currentTimeMillis()
-            val reply = conversation.use { it.sendMessage(contents) }
-            val answer = reply.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }.trim()
+            fun textOf(m: com.google.ai.edge.litertlm.Message) = m.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
+            val onText = input.onText
+            val answer = conversation.use {
+                if (onText == null || capability != "text.chat") textOf(it.sendMessage(contents))
+                else {
+                    // Pieces arrive as they are written. Some versions send each piece, some the text so far: handle both.
+                    val soFar = StringBuilder()
+                    var pieces = 0
+                    it.sendMessageStream(contents).collect { m ->
+                        val piece = textOf(m)
+                        if (pieces++ == 0) BugLog.write("models", "$capability: first words after ${System.currentTimeMillis() - opened} ms")
+                        if (piece.length > soFar.length && piece.startsWith(soFar)) { soFar.setLength(0); soFar.append(piece) } else soFar.append(piece)
+                        onText(soFar.toString())
+                    }
+                    soFar.toString()
+                }
+            }.trim()
             BugLog.write("models", "$capability: conversation ${opened - began} ms, answer ${System.currentTimeMillis() - opened} ms for ${answer.split(Regex("\\s+")).size} words${input.image?.let { ", photo ${it.bytes.size / 1024} KB" }.orEmpty()}")
             buildJsonObject { put("text", answer); if (capability == "text.translate") { put("from", text("from") ?: "auto"); put("to", text("to")) } }
         }

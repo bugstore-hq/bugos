@@ -20,6 +20,8 @@ export interface SimulatorOptions {
   latencyMs?: number;
   /** Public keys whose packages show as trusted, e.g. your own developer key. */
   trustedKeys?: string[];
+  /** A SearXNG server for apps that search the web. */
+  searchUrl?: string;
 }
 
 export interface Simulator {
@@ -52,7 +54,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 
 export async function startSimulator(opts: SimulatorOptions): Promise<Simulator> {
   const scenes = loadScenes();
-  const host = new BugOSHost({ dataDir: opts.dataDir, developerMode: true, trustedKeys: opts.trustedKeys });
+  const host = new BugOSHost({ dataDir: opts.dataDir, developerMode: true, trustedKeys: opts.trustedKeys, searchUrl: opts.searchUrl });
   host.ai.registerBackend(new MockBackend(scenes, opts.latencyMs === 0 ? 0 : 500));
   host.ai.registerBackend(new OpenAICompatibleBackend());
   host.ai.registerModel(MOCK_MODEL);
@@ -151,7 +153,7 @@ export async function startSimulator(opts: SimulatorOptions): Promise<Simulator>
       case "revoke":
         return host.revoke(a.appId, a.permission);
       case "ui.action":
-        return host.uiAction(a.appId, a.actionId, a.value);
+        return host.uiAction(a.appId, a.actionId, a.value, Array.isArray(a.attachments) ? a.attachments.slice(0, 8).map((x: any) => ({ name: String(x.name), mime: String(x.mime ?? ""), bytes: Buffer.from(String(x.base64 ?? ""), "base64") })) : []);
       case "setting":
         return host.setSetting(a.appId, a.key, a.value);
       case "emergency-stop":

@@ -108,8 +108,8 @@ const val DESCRIBE = """ctx.events.on("button.pressed", async () => {
   await ctx.audio.speak(r.text);
 });"""
 
-class Rig(dataDir: File = Files.createTempDirectory("bugos-test").toFile(), developerMode: Boolean = true, trusted: Set<String> = emptySet()) {
-    val host = BugOSHost(dataDir, developerMode, trusted, executionLimitMs = 500)
+class Rig(dataDir: File = Files.createTempDirectory("bugos-test").toFile(), developerMode: Boolean = true, trusted: Set<String> = emptySet(), web: WebFetcher = PublicWeb, searchWeb: WebFetcher = DirectWeb) {
+    val host = BugOSHost(dataDir, developerMode, trusted, executionLimitMs = 500, web = web, searchWeb = searchWeb)
     val phone = FakeDevice("phone", "phone_local", "This phone", speaker = true).apply { scene = "sign" }
     val beetle = FakeDevice("wearable", "beetle_001", "Beetle", speaker = false)
 

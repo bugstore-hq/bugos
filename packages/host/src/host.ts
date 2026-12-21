@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { BugOSError, INPUT_EVENTS, SDK_VERSION, screenProblem, screenIsInteractive, settingProblem } from "@bugos/protocol";
-import type { AppManifest, AICapability, Transport, Screen, Setting } from "@bugos/protocol";
+import { ATTACH_LIMITS, BugOSError, INPUT_EVENTS, SCREEN_LIMITS, SDK_VERSION, screenProblem, screenIsInteractive, settingProblem } from "@bugos/protocol";
+import type { AppManifest, AICapability, Attachment, Transport, Screen, Setting } from "@bugos/protocol";
 import { readPackage } from "@bugos/app-bundler";
 import { EventBus } from "./event-bus.ts";
 import { PermissionManager } from "./permissions.ts";
@@ -14,6 +14,7 @@ import { StorageManager } from "./storage.ts";
 import { AIEngine } from "./ai-engine.ts";
 import type { Media } from "./ai-engine.ts";
 import { Sandbox } from "./runtime.ts";
+import { Worker } from "node:worker_threads";
 
 export type AppState = "Validated" | "Ready" | "Starting" | "Running" | "Stopped" | "Crashed";
 export type Trust = "trusted" | "untrusted" | "unsigned";
@@ -35,6 +36,8 @@ interface AppRecord {
 type StoredBlock = Exclude<Screen["blocks"][number], { type: "image" }> | { type: "image"; src: string };
 export interface StoredScreen {
   title?: string;
+  toolbar?: Screen["toolbar"];
+  back?: string;
   blocks: StoredBlock[];
 }
 
@@ -54,7 +57,7 @@ export interface LogEntry {
 export interface ActivityEntry {
   ts: number;
   appId: string;
-  kind: "camera" | "microphone" | "speak" | "inference" | "network";
+  kind: "camera" | "microphone" | "speak" | "inference" | "network" | "search";
   deviceId?: string;
   detail?: string;
 }
@@ -66,9 +69,32 @@ export interface HostOptions {
   /** Public keys (base64 SPKI) whose packages are trusted. */
   trustedKeys?: string[];
   watchdogMs?: number;
+  /** A SearXNG server for `web.search`. The user sets it, never an app, so it may be on the local network. */
+  searchUrl?: string;
 }
 
 const MEDIA_TTL_MS = 2 * 60 * 1000;
+
+/**
+ * Runs code nobody reviewed (a model wrote it) in a throwaway worker: a bare context with no Node APIs,
+ * a small heap and a deadline. Like the app sandbox here, this is for development, not a security boundary.
+ */
+function runIsolated(source: string): Promise<string> {
+  const body = `
+    const { parentPort, workerData } = require("node:worker_threads");
+    const vm = require("node:vm");
+    try {
+      const value = vm.runInNewContext(workerData, Object.create(null), { timeout: 3000, microtaskMode: "afterEvaluate" });
+      parentPort.postMessage({ ok: String(value).slice(0, 4000) });
+    } catch (e) { parentPort.postMessage({ error: String((e && e.message) || e).slice(0, 500) }); }`;
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(body, { eval: true, workerData: source, resourceLimits: { maxOldGenerationSizeMb: 16, maxYoungGenerationSizeMb: 4 } });
+    const stop = setTimeout(() => { void worker.terminate(); reject(fail("TIMEOUT", "The code ran for too long")); }, 5000);
+    const done = (f: () => void) => { clearTimeout(stop); void worker.terminate(); f(); };
+    worker.once("message", (m: { ok?: string; error?: string }) => done(() => (m.error === undefined ? resolve(m.ok ?? "") : reject(fail("INVALID_REQUEST", m.error)))));
+    worker.once("error", (e) => done(() => reject(fail("RESOURCE_LIMIT", e.message))));
+  });
+}
 const fail = (code: ConstructorParameters<typeof BugOSError>[0], msg: string) => new BugOSError(code, msg);
 
 export class BugOSHost extends EventEmitter {
@@ -78,10 +104,13 @@ export class BugOSHost extends EventEmitter {
   readonly ai = new AIEngine();
   readonly storage: StorageManager;
   readonly apps = new Map<string, AppRecord>();
+  private streams = new Map<string, { v: number; text: string; wake: (() => void)[] }>();
   readonly logs: LogEntry[] = [];
   readonly activity: ActivityEntry[] = [];
   readonly notifications: { ts: number; appId: string; title: string; body?: string }[] = [];
   developerMode: boolean;
+  /** The SearXNG server behind `web.search`. Set by the user, never by an app. */
+  searchUrl: string | undefined;
   activeAppId: string | null = null;
   private opts: HostOptions;
   private trustedKeys: Set<string>;
@@ -95,6 +124,7 @@ export class BugOSHost extends EventEmitter {
     super();
     this.opts = opts;
     this.developerMode = opts.developerMode ?? false;
+    this.searchUrl = opts.searchUrl;
     this.trustedKeys = new Set(opts.trustedKeys ?? []);
     mkdirSync(join(opts.dataDir, "apps"), { recursive: true });
     this.storage = new StorageManager(join(opts.dataDir, "storage"));
@@ -367,15 +397,52 @@ export class BugOSHost extends EventEmitter {
   }
 
   /** A tap on a button, or a pick in a choice, on an app's screen (or a legacy card action). */
-  async uiAction(appId: string, actionId: string, value?: string) {
+  /** Turns what the user picked into what the app receives: an image handle, or a file's text. */
+  private attach(appId: string, picked: { name: string; mime?: string; bytes: Buffer }[]): Attachment[] {
+    if (picked.length > ATTACH_LIMITS.count) throw fail("INVALID_REQUEST", `At most ${ATTACH_LIMITS.count} attachments at a time`);
+    return picked.map((p): Attachment => {
+      const name = String(p.name || "file").replace(/[\u0000-\u001f]/g, "").slice(0, 120) || "file";
+      if (p.bytes.length > ATTACH_LIMITS.bytes) throw fail("INVALID_REQUEST", `${name} is too large`);
+      const b = p.bytes;
+      const image = b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : b.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? "image/png" : b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP" ? "image/webp" : null;
+      if (image) return { kind: "image", name, image: { kind: "image", id: this.putMedia(appId, "image", b, image), mime: image, size: b.length, deviceId: "user" } };
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(b);
+      } catch {
+        throw fail("INVALID_REQUEST", `${name} is not a photo or a text file`);
+      }
+      if (text.includes("\u0000")) throw fail("INVALID_REQUEST", `${name} is not a photo or a text file`);
+      return { kind: "file", name, mime: String(p.mime || "text/plain").slice(0, 80), text: text.slice(0, ATTACH_LIMITS.text), truncated: text.length > ATTACH_LIMITS.text };
+    });
+  }
+
+  async uiAction(appId: string, actionId: string, value?: string, picked: { name: string; mime?: string; bytes: Buffer }[] = []) {
     const app = this.app(appId);
     const card = app.card as { actions?: { id: string }[] } | undefined;
     const blocks = app.screen?.blocks ?? [];
-    const button = blocks.some((b) => b.type === "actions" && b.items.some((i) => i.id === actionId)) || !!card?.actions?.some((a) => a.id === actionId);
+    const button =
+      blocks.some(
+        (b) =>
+          (b.type === "actions" && b.items.some((i) => i.id === actionId)) ||
+          (b.type === "list" && b.items.some((i) => i.id === actionId || i.remove === actionId)) ||
+          (b.type === "messages" && b.items.some((i) => i.actions?.some((a) => a.id === actionId))),
+      ) ||
+      app.screen?.back === actionId ||
+      !!app.screen?.toolbar?.some((t) => t.id === actionId) ||
+      !!card?.actions?.some((a) => a.id === actionId);
     const choice = blocks.find((b) => b.type === "choice" && b.id === actionId) as Extract<StoredBlock, { type: "choice" }> | undefined;
     if (choice) {
       if (typeof value !== "string" || !choice.options.some((o) => o.value === value)) throw fail("INVALID_REQUEST", "Not one of the options");
       return void this.bus.publish("ui.action", { actionId, value }, appId);
+    }
+    const input = blocks.find((b) => b.type === "input" && b.id === actionId) as Extract<StoredBlock, { type: "input" }> | undefined;
+    if (input) {
+      if (picked.length && !input.attach) throw fail("INVALID_REQUEST", "This box does not take attachments");
+      const text = typeof value === "string" ? value : "";
+      if ((!text.trim() && !picked.length) || text.length > SCREEN_LIMITS.input) throw fail("INVALID_REQUEST", "Nothing to send, or too long");
+      const attachments = this.attach(appId, picked);
+      return void this.bus.publish("ui.action", { actionId, value: text, ...(attachments.length ? { attachments } : {}) }, appId);
     }
     if (!button) throw fail("INVALID_REQUEST", "Unknown action");
     this.bus.publish("ui.action", { actionId }, appId);
@@ -428,6 +495,14 @@ export class BugOSHost extends EventEmitter {
     return { bytes: m.bytes, mime: m.mime };
   }
 
+  /** A message's picture: from the handle, or from the app's screen if it is already being shown there. */
+  private thumb(app: AppRecord, ref: { id: string }): { id: string; src?: string } {
+    for (const b of app.screen?.blocks ?? [])
+      if (b.type === "messages") for (const m of b.items) for (const a of (m.attachments ?? []) as { id?: string; src?: string }[]) if (a.id === ref.id && a.src) return { id: a.id, src: a.src };
+    const m = this.getMedia(app.manifest.id, ref, "image");
+    return { id: ref.id, src: `data:${m.mime};base64,${Buffer.from(m.bytes).toString("base64")}` };
+  }
+
   /** SEC-007: temporary media is discarded. */
   private sweepMedia() {
     const now = Date.now();
@@ -436,8 +511,8 @@ export class BugOSHost extends EventEmitter {
 
   // ----- host API -----------------------------------------------------------------------------
 
-  private infer<T>(appId: string, capability: AICapability, input: unknown): Promise<T> {
-    return this.ai.request<T>(capability, input, { owner: appId, priority: appId === this.activeAppId ? 10 : 0 });
+  private infer<T>(appId: string, capability: AICapability, input: unknown, model?: string): Promise<T> {
+    return this.ai.request<T>(capability, input, { owner: appId, priority: appId === this.activeAppId ? 10 : 0, model });
   }
 
   /** Every call an app makes lands here. Permissions are checked against current grants each time. */
@@ -513,7 +588,37 @@ export class BugOSHost extends EventEmitter {
 
       case "ai.chat":
         need("ai.text");
-        return this.infer(appId, "text.chat", { prompt: str(a0.prompt, "prompt"), system: a0.system });
+        {
+          const model = a0.model === undefined ? undefined : str(a0.model, "model", 200);
+          const used = this.ai.modelFor("text.chat", model);
+          const stream = typeof a0.stream === "string" && a0.stream.length <= 40 ? a0.stream : null;
+          if (!stream) return { ...(await this.infer<{ text: string }>(appId, "text.chat", { prompt: str(a0.prompt, "prompt"), system: a0.system }, model)), model: used?.id ?? "" };
+          // Streaming: the text so far is kept here, and the app's side collects it with "ai.chat.next".
+          const key = `${appId}/${stream}`;
+          const s = { v: 0, text: "", wake: [] as (() => void)[] };
+          this.streams.set(key, s);
+          const onText = (text: string) => { s.v++; s.text = String(text).slice(0, 20000); for (const w of s.wake.splice(0)) w(); };
+          let r: { text: string };
+          try {
+            r = await this.infer<{ text: string }>(appId, "text.chat", { prompt: str(a0.prompt, "prompt"), system: a0.system, onText }, model);
+          } finally {
+            this.streams.delete(key);
+            for (const w of s.wake.splice(0)) w();
+          }
+          return { ...r, model: used?.id ?? "" };
+        }
+      case "ai.chat.next": {
+        need("ai.text");
+        const key = `${appId}/${str(args[0], "stream", 40)}`;
+        const s = this.streams.get(key);
+        if (!s) return null; // finished, or never started
+        if (s.v === Number(args[1])) await new Promise<void>((resolve) => { const t = setTimeout(resolve, 10_000); s.wake.push(() => (clearTimeout(t), resolve())); });
+        await new Promise((r) => setTimeout(r, 50)); // gather a few words per redraw
+        return this.streams.has(key) ? { v: s.v, text: s.text } : null;
+      }
+      case "ai.models":
+        need("ai.text");
+        return this.ai.modelsFor("text.chat").map((m) => ({ id: m.id, name: m.name, offline: m.offline }));
       case "ai.translate":
         need("ai.text");
         return this.infer(appId, "text.translate", { text: str(a0.text, "text"), to: str(a0.to, "to", 20), from: a0.from });
@@ -587,14 +692,26 @@ export class BugOSHost extends EventEmitter {
               return { type: "image", src: `data:${m.mime};base64,${Buffer.from(m.bytes).toString("base64")}` };
             }
             case "list":
-              return { type: "list", items: b.items.map((i) => ({ title: i.title, subtitle: i.subtitle })) };
+              return { type: "list", items: b.items.map((i) => ({ title: i.title, subtitle: i.subtitle, id: i.id, trailing: i.trailing, remove: i.remove })) };
             case "actions":
               return { type: "actions", items: b.items.map((i) => ({ id: i.id, label: i.label, style: i.style === "secondary" ? "secondary" : "primary" })) };
             case "choice":
               return { type: "choice", id: b.id, label: b.label, value: b.value, options: b.options.map((o) => ({ value: o.value, label: o.label })) };
+            case "messages":
+              return {
+                type: "messages",
+                items: b.items.map((i) => ({
+                  role: i.role, text: i.text, note: i.note, pending: i.pending ? true : undefined, streaming: i.streaming ? true : undefined,
+                  sources: i.sources?.map((x) => ({ title: x.title, url: x.url })),
+                  actions: i.actions?.map((x) => ({ id: x.id, label: x.label })),
+                  attachments: i.attachments?.map((x) => ({ name: x.name, ...(x.image ? this.thumb(app, x.image) : {}) })) as any,
+                })),
+              };
+            case "input":
+              return { type: "input", id: b.id, placeholder: b.placeholder, label: b.label, busy: !!b.busy, attach: b.attach ? true : undefined };
           }
         });
-        app.screen = { title: screen.title, blocks };
+        app.screen = { title: screen.title, back: screen.back, toolbar: screen.toolbar?.map((t) => ({ id: t.id, icon: t.icon, label: t.label })), blocks };
         app.card = undefined;
         return void this.changed();
       }
@@ -606,11 +723,37 @@ export class BugOSHost extends EventEmitter {
       case "settings.set":
         return void this.setSetting(appId, this.setting(app, args[0]).key, args[1]);
 
+      case "code.run":
+        return { result: await runIsolated(str(args[0], "source", 20000)) };
+
+      case "web.search": {
+        need("network");
+        if (this.ai.offlineMode) throw fail("OFFLINE_REQUIRED", "BugOS is in offline mode");
+        if (!this.searchUrl) throw fail("CAPABILITY_UNAVAILABLE", "Web search is not set up");
+        const query = str(args[0], "query", 300);
+        let data: any;
+        try {
+          const res = await fetch(`${this.searchUrl.replace(/\/+$/, "")}/search?format=json&q=${encodeURIComponent(query)}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(20000) });
+          if (!res.ok) throw new Error(String(res.status));
+          data = await res.json();
+        } catch (e) {
+          throw fail("CAPABILITY_UNAVAILABLE", `The search service did not answer (${(e as Error).message})`);
+        }
+        this.note({ appId, kind: "search", detail: query.slice(0, 80) });
+        const text = (v: unknown, max: number) => String(v ?? "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+        return (Array.isArray(data?.results) ? data.results : [])
+          .map((r: any) => ({ title: text(r?.title, 200), url: text(r?.url, 500), text: text(r?.content, 600) }))
+          .filter((r: { title: string; url: string }) => r.title && /^https?:\/\//.test(r.url))
+          .slice(0, 6);
+      }
+
       case "network.fetch": {
         need("network"); // SEC-006: default-deny
         if (this.ai.offlineMode) throw fail("OFFLINE_REQUIRED", "BugOS is in offline mode");
         const url = new URL(str(args[0], "url", 2000));
         if (url.protocol !== "https:") throw fail("INVALID_REQUEST", "Only https:// requests are allowed");
+        // Apps reach the internet, not this machine or the network it sits on.
+        if (/^(localhost|.*\.local|.*\.internal|\[.*\]|\d+\.\d+\.\d+\.\d+)$/i.test(url.hostname)) throw fail("INVALID_REQUEST", "Apps can only reach public websites by name");
         const init = (args[1] ?? {}) as Record<string, any>;
         const res = await fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: AbortSignal.timeout(15000) });
         this.note({ appId, kind: "network", detail: url.host });
@@ -629,6 +772,7 @@ export class BugOSHost extends EventEmitter {
       sdkVersion: SDK_VERSION,
       developerMode: this.developerMode,
       offlineMode: this.ai.offlineMode,
+      searchUrl: this.searchUrl,
       activeAppId: this.activeAppId,
       devices: [...this.devices.devices.values()].map((d) => ({ ...d.info, connected: d.connected, recording: d.recording })),
       apps: [...this.apps.values()].map((a) => ({

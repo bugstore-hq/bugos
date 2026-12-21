@@ -30,6 +30,8 @@ export interface Backend {
 }
 
 interface Job {
+  /** A particular model the caller asked for. */
+  model?: string;
   capability: AICapability;
   input: unknown;
   owner: string;
@@ -65,18 +67,24 @@ export class AIEngine {
     this.models = this.models.filter((m) => m.id !== id);
   }
 
-  modelFor(capability: AICapability): ModelManifest | undefined {
-    return this.models.find((m) => m.capabilities.includes(capability) && this.backends.has(m.backend));
+  /** Every usable model for a capability, preferred first. */
+  modelsFor(capability: AICapability): ModelManifest[] {
+    return this.models.filter((m) => m.capabilities.includes(capability) && this.backends.has(m.backend));
+  }
+
+  modelFor(capability: AICapability, id?: string): ModelManifest | undefined {
+    const usable = this.modelsFor(capability);
+    return id === undefined ? usable[0] : usable.find((m) => m.id === id);
   }
 
   supports(capability: AICapability): boolean {
     return !!this.modelFor(capability);
   }
 
-  request<T = any>(capability: AICapability, input: unknown, opts: { owner: string; priority?: number; timeoutMs?: number }): Promise<T> {
+  request<T = any>(capability: AICapability, input: unknown, opts: { owner: string; priority?: number; timeoutMs?: number; model?: string }): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this.queue.length >= 32) return reject(new BugOSError("RESOURCE_LIMIT", "Inference queue is full"));
-      this.queue.push({ capability, input, owner: opts.owner, priority: opts.priority ?? 0, timeoutMs: opts.timeoutMs ?? 60000, seq: this.seq++, resolve, reject });
+      this.queue.push({ model: opts.model, capability, input, owner: opts.owner, priority: opts.priority ?? 0, timeoutMs: opts.timeoutMs ?? 60000, seq: this.seq++, resolve, reject });
       this.pump();
     });
   }
@@ -118,8 +126,8 @@ export class AIEngine {
   }
 
   private async execute(job: Job, controller: AbortController, used: (id: string) => void): Promise<unknown> {
-    const model = this.modelFor(job.capability);
-    if (!model) throw new BugOSError("MODEL_NOT_INSTALLED", `No installed model provides ${job.capability}`);
+    const model = this.modelFor(job.capability, job.model);
+    if (!model) throw new BugOSError("MODEL_NOT_INSTALLED", job.model ? `The model ${job.model} is not installed, or cannot do ${job.capability}` : `No installed model provides ${job.capability}`);
     if (this.offlineMode && !model.offline)
       throw new BugOSError("OFFLINE_REQUIRED", `${model.name} is a remote model and BugOS is in offline mode`);
     used(model.id);
@@ -252,7 +260,11 @@ export class MockBackend implements Backend {
     const scene = (m: Media) => this.scenes.get(createHash("sha256").update(m.bytes).digest("hex"));
     switch (capability) {
       case "text.chat":
-        return { text: `(mock model) No local language model is installed, so this is a canned reply to: "${String(input.prompt).slice(0, 120)}"` };
+      {
+        const text = `(mock model) No local language model is installed, so this is a canned reply to: "${String(input.prompt).slice(0, 120)}"`;
+        if (typeof input.onText === "function") for (let i = 12; i < text.length; i += 12) { input.onText(text.slice(0, i)); await new Promise((r) => setTimeout(r, 70)); }
+        return { text };
+      }
       case "text.translate": {
         const key = String(input.text).trim().toLowerCase();
         for (const row of PHRASES) {

@@ -345,6 +345,144 @@ class HostTest {
         }
     }
 
+    // ----- tools for models: search, pages, code ---------------------------------------------------
+
+    @Test fun `apps can run code in isolation and search the web through the user's search service`() = test {
+        val asked = mutableListOf<String>()
+        val rig = Rig(searchWeb = { r ->
+            asked += r.url
+            WebResponse(200, """{"results":[{"title":"<b>Aconcagua</b>","url":"https://example.org/a","content":"Highest  peak\nin the Americas."},{"title":"","url":"https://example.org/b"},{"title":"Bad","url":"javascript:alert(1)"}]}""")
+        })
+        var n = 0
+        suspend fun out(body: String, network: Boolean = false): String {
+            val before = rig.phone.spoken.size
+            val manifest = manifestJson(id = "com.test.t${n++}", permissions = if (network) """["audio.speak","network"]""" else """["audio.speak"]""").replace("\"networkAccess\":false", "\"networkAccess\":$network")
+            rig.run(pack("""const t = async (f) => { try { return JSON.stringify(await f()); } catch (e) { return e.code + ": " + e.message; } }; await ctx.audio.speak(await t(async () => { $body }));""", manifest))
+            until { rig.phone.spoken.size > before }
+            return rig.phone.spoken.last()
+        }
+        // A value comes back; nothing of the app or the host is reachable; broken and runaway code is refused.
+        assertEquals("\"42\"", out("""return (await ctx.code.run("const a = [1, 2, 3]; a.reduce((x, y) => x + y) * 7")).result;"""))
+        assertEquals("\"undefined,undefined,undefined,undefined\"", out("""return (await ctx.code.run("[typeof ctx, typeof __bugos, typeof __bugosHostCall, typeof fetch].join()")).result;"""))
+        assertEquals("\"a`b\\\"d\"", out("""return (await ctx.code.run("'a`b\"d'")).result;"""))
+        assertContains(out("""return await ctx.code.run("nope(");"""), "INVALID_REQUEST")
+        assertContains(out("""return await ctx.code.run("for (;;) {}");"""), "TIMEOUT")
+
+        // Search needs the network permission and a search service, is refused offline, and returns cleaned-up results.
+        assertContains(out("""return await ctx.web.search("x");"""), "PERMISSION_DENIED")
+        assertContains(out("""return await ctx.web.search("x");""", network = true), "OFFLINE_REQUIRED")
+        rig.host.setOfflineMode(false)
+        assertContains(out("""return await ctx.web.search("x");""", network = true), "CAPABILITY_UNAVAILABLE: Web search is not set up")
+        assertFailsWith<BugOSException> { rig.host.setSearchUrl("search.test") }
+        // With no address set, search on this device is used when it is installed (the app says where it listens).
+        var started = 0
+        rig.host.localSearch = { null }
+        assertContains(out("""return await ctx.web.search("x");""", network = true), "CAPABILITY_UNAVAILABLE: Web search is not set up")
+        rig.host.localSearch = { started++; "http://127.0.0.1:4000/secret" }
+        assertContains(out("""return await ctx.web.search("on device");""", network = true), "Aconcagua")
+        assertEquals(listOf("http://127.0.0.1:4000/secret/search?format=json&q=on+device"), asked); assertEquals(1, started)
+        asked.clear()
+        rig.host.localSearch = { throw BugOSException(ErrorCode.TIMEOUT, "On-device search took too long to start.") }
+        assertContains(out("""return await ctx.web.search("x");""", network = true), "TIMEOUT: On-device search took too long")
+        // An address the user set wins over on-device search.
+        rig.host.setSearchUrl(" http://192.168.1.5:8888/ ")
+        assertEquals("http://192.168.1.5:8888", rig.host.state.value.searchUrl)
+        assertEquals("""[{"title":"Aconcagua","url":"https://example.org/a","text":"Highest peak in the Americas."}]""", out("""return await ctx.web.search("tallest mountain?");""", network = true))
+        assertEquals(listOf("http://192.168.1.5:8888/search?format=json&q=tallest+mountain%3F"), asked)
+        assertTrue(rig.host.state.value.activity.any { it.kind == "search" && it.detail == "tallest mountain?" })
+    }
+
+    @Test fun `Chat lets the chosen model search, read a page and calculate before it answers`() = test {
+        val fetched = mutableListOf<String>()
+        val rig = Rig(
+            trusted = TRUSTED,
+            web = { r -> fetched += r.url; WebResponse(200, "<html><head><title>Aconcagua facts</title></head><body><nav>menu</nav><article><h1>Aconcagua</h1><p>It stands 6,961 metres tall.</p></article></body></html>") },
+            searchWeb = { r -> fetched += r.url; WebResponse(200, """{"results":[{"title":"Aconcagua","url":"https://example.org/aconcagua","content":"Mountain in Argentina."}]}""") },
+        )
+        val prompts = mutableListOf<Pair<String, String>>()
+        rig.host.ai.registerBackend(object : Backend {
+            override val id = "script"
+            override suspend fun run(model: ModelInfo, capability: String, input: AiInput) = buildJsonObject {
+                val prompt = (input.json["prompt"] as? JsonPrimitive)?.content.orEmpty(); val system = (input.json["system"] as? JsonPrimitive)?.content.orEmpty()
+                prompts += prompt to system
+                val question = prompt.substringBefore("\n\nWhat you have found so far:").lines().last()
+                if ("slowly" in question) { input.onText?.invoke("plain answer"); kotlinx.coroutines.delay(400) }
+                put("text", when {
+                    "tall" !in question -> "plain answer to: $question"
+                    "Do not use another tool" !in system && "web_search(" !in prompt -> "Let me check.\n{\"tool\":\"web_search\",\"query\":\"Aconcagua height\"}"
+                    "Do not use another tool" !in system && "web_fetch(" !in prompt -> "{\"tool\":\"web_fetch\",\"url\":\"r1\"}"
+                    "Do not use another tool" !in system && "run_javascript(" !in prompt -> "{\"tool\":\"run_javascript\",\"code\":\"Math.round(6961 * 3.28084)\"}"
+                    "6,961 metres" in prompt && "returned:\n22838" in prompt -> "Aconcagua is 6,961 metres, about 22,838 feet."
+                    else -> "I could not find out."
+                })
+            }
+        })
+        rig.host.ai.registerModel(ModelInfo("script-1", "Scripted", setOf("text.chat"), "script", offline = true, license = "x"))
+        rig.host.setSearchUrl("http://search.test:8888")
+        val id = rig.run(resource("chat.bug"))
+        fun blocks() = rig.app(id).screen?.blocks.orEmpty()
+        fun messages() = blocks().filterIsInstance<Block.Messages>().firstOrNull()?.items.orEmpty().filter { !it.pending && !it.streaming }
+        fun input() = blocks().filterIsInstance<Block.Input>().firstOrNull()
+        suspend fun say(text: String) { val n = messages().size; rig.host.uiAction(id, "say", text); until("an answer to $text") { messages().size == n + 2 && input()?.busy == false } }
+
+        until { input() != null }
+        assertEquals(listOf("Mock", "Scripted"), blocks().filterIsInstance<Block.Choice>().first().options.map { it.label })
+        assertFailsWith<BugOSException> { rig.host.uiAction(id, "say", "   ") }
+        rig.host.uiAction(id, "model", "1")
+        until { blocks().filterIsInstance<Block.Choice>().first().value == "1" }
+
+        run {
+            say("what is two plus two?")
+            assertEquals("plain answer to: what is two plus two?" to "Scripted", messages().last().let { it.text to it.note }) // it knew, so no tool
+            assertEquals(listOf(Block.Action("retry", "Try again", false)), messages().last().actions)
+            assertTrue(messages().first().fromUser)
+        }
+
+        // Offline mode: the model asks to search, is told it cannot, and the user is told why.
+        say("how tall is Aconcagua?")
+        assertEquals(emptyList(), fetched)
+        assertTrue(blocks().filterIsInstance<Block.Text>().any { "offline mode is on" in it.text })
+
+        // Allowed: search, read the page it picked, calculate, then answer with what it did and its sources.
+        rig.host.setOfflineMode(false)
+        say("how tall is Aconcagua in feet?")
+        assertEquals(listOf("http://search.test:8888/search?format=json&q=Aconcagua+height", "https://example.org/aconcagua"), fetched)
+        assertEquals("Aconcagua is 6,961 metres, about 22,838 feet." to "Scripted · searched the web · read 1 page · ran a calculation", messages().last().let { it.text to it.note })
+        assertEquals(listOf(Block.Source("Aconcagua", "https://example.org/aconcagua")), messages().last().sources)
+        assertContains(prompts.last().first, "web_fetch(r1) returned:\nAconcagua facts\n# Aconcagua\n\nIt stands 6,961 metres tall.")
+
+        // The conversation is kept across a restart.
+        val kept = messages().size
+        rig.host.stopApp(id); rig.host.startApp(id)
+        until { messages().size == kept }
+
+        // An answer is shown while it is being written.
+        rig.host.uiAction(id, "say", "answer slowly")
+        until("a streamed part") { blocks().filterIsInstance<Block.Messages>().firstOrNull()?.items.orEmpty().any { it.streaming && it.text == "plain answer" } }
+        until { input()?.busy == false }
+
+        // Its conversations are listed on an inner screen, which goes back inside the app.
+        rig.host.uiAction(id, "chats")
+        until { rig.app(id).screen?.back == "close" }
+        assertTrue(blocks().filterIsInstance<Block.Items>().last().items.single().let { it.id!!.startsWith("open:") && it.remove!!.startsWith("del:") })
+        rig.host.uiAction(id, "close")
+        until { rig.app(id).screen?.back == null }
+
+        // A text file arrives as text, a photo as a handle the app can show and have looked at; anything else is refused.
+        val n = messages().size
+        rig.host.uiAction(id, "say", "when is the launch?", listOf(Picked("notes.txt", "text/plain", "The launch is on Friday.".toByteArray())))
+        until("an answer about the file") { messages().size == n + 2 && input()?.busy == false }
+        assertContains(prompts.last().first, "[Attached file \"notes.txt\"]\nThe launch is on Friday.\n[End of file]\n\nwhen is the launch?")
+        assertEquals(listOf("notes.txt"), messages()[n].attachments.map { it.name })
+        val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        rig.host.uiAction(id, "say", "", listOf(Picked("photo.png", "image/png", png)))
+        until("an answer about the photo") { messages().size == n + 4 && input()?.busy == false }
+        assertEquals("What is in this photo?", messages()[n + 2].text)
+        assertTrue(messages()[n + 2].attachments.single().media!!.bytes.contentEquals(png))
+        assertFailsWith<BugOSException> { rig.host.uiAction(id, "say", "x", listOf(Picked("a.bin", "", byteArrayOf(0, 1, 2, -1)))) }
+        assertFailsWith<BugOSException> { rig.host.uiAction(id, "say", "x", List(5) { Picked("a.txt", "", "a".toByteArray()) }) }
+    }
+
     // ----- persistence ----------------------------------------------------------------------------
 
     @Test fun `apps and grants survive a restart, and uninstall removes data`() = test {

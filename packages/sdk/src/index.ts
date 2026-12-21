@@ -3,7 +3,8 @@
 // on a Beetle, on the phone's own camera and microphone, or on any other compatible hardware.
 
 import type { ErrorCode, EventName, DeviceType, Capabilities } from "@bugos/protocol";
-import type { Screen } from "@bugos/protocol";
+import type { Screen, Attachment } from "@bugos/protocol";
+export type { Attachment, ChatMessage } from "@bugos/protocol";
 export type { ErrorCode, EventName, DeviceType, Capabilities, AppManifest, Permission, Screen, Block, Setting } from "@bugos/protocol";
 
 /** Opaque handle to a captured image. Pixels stay inside BugOS; apps pass the handle to AI APIs. */
@@ -41,7 +42,8 @@ export interface ButtonEvent {
 
 export interface EventPayloads {
   "button.pressed": ButtonEvent;
-  "ui.action": { actionId: string; value?: string };
+  /** `value` is the picked option of a choice, or the text sent from an input. */
+  "ui.action": { actionId: string; value?: string; attachments?: Attachment[] };
   "settings.changed": { key: string; value: unknown };
   "device.connected": { deviceId: string; deviceType: DeviceType };
   "device.disconnected": { deviceId: string; deviceType: DeviceType };
@@ -79,7 +81,11 @@ export interface AppContext {
     record(options?: DeviceOption & { durationMs?: number }): Promise<AudioRef>;
   };
   ai: {
-    chat(request: { prompt: string; system?: string }): Promise<{ text: string }>;
+    /** `model` picks one of `models()`; without it BugOS uses the user's preferred model. */
+    /** `onText` is called with the answer so far as it is written, when the model can stream; the promise still resolves with the whole answer. */
+    chat(request: { prompt: string; system?: string; model?: string; onText?: (soFar: string) => void }): Promise<{ text: string; model: string }>;
+    /** The installed models that can chat. `offline` is false for a model that runs somewhere else. */
+    models(): Promise<{ id: string; name: string; offline: boolean }[]>;
     translate(request: { text: string; to: string; from?: string }): Promise<{ text: string; from: string; to: string }>;
     embed(request: { text: string }): Promise<{ vector: number[] }>;
     vision: {
@@ -117,6 +123,17 @@ export interface AppContext {
     all(): Promise<Record<string, unknown>>;
     set(key: string, value: unknown): Promise<void>;
   };
+  /**
+   * Runs JavaScript in a fresh, isolated engine with no network, files, timers or BugOS APIs, and returns
+   * the last expression's value as text. For code the app did not write, such as a model's.
+   */
+  code: {
+    run(source: string): Promise<{ result: string }>;
+  };
+  /** Web search through the search service the user set up in BugOS. Needs the "network" permission. */
+  web: {
+    search(query: string): Promise<{ title: string; url: string; text: string }[]>;
+  };
   network: {
     fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string }>;
   };
@@ -135,3 +152,6 @@ export function defineApp(app: AppDefinition): AppDefinition {
 export function errorCode(e: unknown): ErrorCode | undefined {
   return typeof e === "object" && e !== null && "code" in e ? ((e as { code: ErrorCode }).code) : undefined;
 }
+
+export { chatWithTools, webTools, codeTool, readPage, htmlToMarkdown, parseToolCall } from "./tools.ts";
+export type { Tool, Step, Source, Page, ToolChatOptions } from "./tools.ts";

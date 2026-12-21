@@ -47,9 +47,26 @@ class RuntimesTest {
         }
     }.toByteArray()
 
+    /** A tar.gz with folders: entries are (path, body, type); a long path goes into the ustar prefix field. */
+    private fun treeTar(vararg entries: Triple<String, String, Char>) = ByteArrayOutputStream().also { out ->
+        GZIPOutputStream(out).use { gz ->
+            for ((path, body, type) in entries) {
+                val h = ByteArray(512); val data = body.toByteArray()
+                val cut = if (path.length > 60) path.lastIndexOf('/', path.length - 2) else -1
+                (if (cut > 0) path.substring(cut + 1) else path).toByteArray().copyInto(h)
+                if (cut > 0) path.substring(0, cut).toByteArray().copyInto(h, 345)
+                "%011o".format(data.size).toByteArray().copyInto(h, 124)
+                h[156] = type.code.toByte(); "ustar".toByteArray().copyInto(h, 257)
+                gz.write(h); gz.write(data); gz.write(ByteArray((512 - data.size % 512) % 512))
+            }
+            gz.write(ByteArray(1024))
+        }
+    }.toByteArray()
+    private val trees = HashMap<String, ByteArray>()
+
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { x ->
-            val body = if (x.requestURI.path.endsWith(".zip")) zip else tar
+            val body = trees[x.requestURI.path.substringAfterLast('/').substringBefore('.')] ?: if (x.requestURI.path.endsWith(".zip")) zip else tar
             x.sendResponseHeaders(200, body.size.toLong()); x.responseBody.use { it.write(body) }
         }
         start()
@@ -128,5 +145,42 @@ class RuntimesTest {
         assertContains(store.downloads.value.getValue("other").error!!, "processor")
         assertEquals(emptySet(), store.installed.value)
         assertFalse(store.home("bad").exists())
+    }
+
+    @Test fun `a runtime that is a tree of files keeps its folders, and an archive that reaches outside them is refused`() = test {
+        val deep = "top/lib/python3.14/" + "a".repeat(30) + "/" + "b".repeat(30) + "/mod.py"
+        trees["good"] = treeTar(
+            Triple("top/", "", '5'), Triple("top/bin/", "", '5'), Triple("top/bin/python", "elf", '0'), Triple("top/lib/libz.so.1", "lib", '0'),
+            Triple("top/site/pkg/__init__.py", "x = 1", '0'), Triple("top/site/pkg/_fast.so", "ext", '0'), Triple(deep, "deep", '0'), Triple("top/VERSION", "1", '0'),
+        )
+        trees["climbs"] = treeTar(Triple("top/ok.txt", "fine", '0'), Triple("top/../../escaped.txt", "out", '0'))
+        trees["absolute"] = treeTar(Triple("top//etc/passwd", "out", '0'))
+        trees["linked"] = treeTar(Triple("top/ok.txt", "fine", '0'), Triple("top/link", "", '2'))
+        fun tree(id: String) = spec(id, "tar.gz", trees.getValue(id)) { true }.copy(tree = true)
+        var checked: List<String>? = null
+        val store = RuntimeStore(dir, CoroutineScope(SupervisorJob() + Dispatchers.IO), listOf("good", "climbs", "absolute", "linked").map(::tree))
+        store.verify = { id, folder -> if (id == "good") checked = folder.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.map { it.relativeTo(folder).path }.sorted().toList() }
+
+        store.install("good")
+        until("installed") { "good" in store.installed.value }
+        val home = store.home("good")
+        assertEquals(listOf("VERSION", "bin/python", "lib/libz.so.1", deep.removePrefix("top/"), "site/pkg/__init__.py", "site/pkg/_fast.so"), checked)
+        assertEquals("deep", File(home, deep.removePrefix("top/")).readText())
+        // Programs and libraries can be run; nothing can be rewritten after it is installed.
+        assertTrue(File(home, "bin/python").canExecute()); assertTrue(File(home, "lib/libz.so.1").canExecute()); assertTrue(File(home, "site/pkg/_fast.so").canExecute())
+        assertFalse(File(home, "site/pkg/__init__.py").canExecute()); assertFalse(File(home, "site/pkg/__init__.py").canWrite())
+        assertEquals(3L + 3 + 5 + 3 + 4 + 1 + trees.getValue("good").let { sha(it).length }, store.usedBytes("good")) // every file, in every folder, plus the marker
+
+        for (bad in listOf("climbs", "absolute", "linked")) {
+            store.install(bad)
+            until("$bad refused") { store.downloads.value[bad]?.status == DownloadStatus.Failed }
+            assertFalse(bad in store.installed.value); assertFalse(store.home(bad).exists())
+        }
+        assertFalse(File(dir.parentFile, "escaped.txt").exists()); assertFalse(File(dir, "escaped.txt").exists())
+
+        var stopped: String? = null
+        store.onReplace = { stopped = it }
+        store.remove("good")
+        assertEquals("good", stopped); assertFalse(home.exists())
     }
 }

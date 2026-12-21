@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -74,6 +75,10 @@ import dev.localml.bugos.core.AppSnapshot
 import dev.localml.bugos.core.AppState
 import dev.localml.bugos.core.Block
 import dev.localml.bugos.core.HostSnapshot
+import dev.localml.bugos.core.MAX_ATTACHMENTS
+import dev.localml.bugos.core.Picked
+import androidx.compose.foundation.horizontalScroll
+import kotlinx.coroutines.launch
 
 /** An open app. The app describes its screen; this draws it, full-screen, in the system's style. */
 @Composable
@@ -105,15 +110,28 @@ fun AppScene(ui: Ui, state: HostSnapshot, appId: String) {
     val loadingModel by ui.app.gemma.loading.collectAsState()
 
     Column(Modifier.fillMaxSize().background(Ink.Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // An app's own inner screens go back inside the app; only its first screen leaves it.
+        val inner = app.screen?.back
+        val goBack = { if (inner != null) ui.run { host.uiAction(app.id, inner) } else ui.back() }
+        androidx.activity.compose.BackHandler(inner != null) { goBack() }
+        val tools = app.screen?.toolbar.orEmpty()
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton("back", "Home") { ui.back() }
-            Spacer(Modifier.weight(1f))
-            Text(app.screen?.title ?: app.name, style = Type.Title.copy(fontSize = 17.sp))
-            Spacer(Modifier.weight(1f))
-            RoundButton("more", "${app.name} settings") { ui.open(Route.Settings("app", app.id)) }
+            RoundButton("back", if (inner != null) "Back" else "Home") { goBack() }
+            Text(
+                app.screen?.title ?: app.name, Modifier.weight(1f).padding(horizontal = 8.dp), style = Type.Title.copy(fontSize = 17.sp),
+                textAlign = if (tools.isEmpty()) TextAlign.Center else TextAlign.Start, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (tools.isEmpty()) Spacer(Modifier.width(0.dp))
+            for (t in tools) RoundButton(t.icon, t.label) { ui.failures.remove(app.id); ui.run { host.uiAction(app.id, t.id) } }
+            if (inner == null) RoundButton("more", "${app.name} settings") { ui.open(Route.Settings("app", app.id)) }
         }
 
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val scroll = rememberScrollState()
+        val input = blocks.filterIsInstance<Block.Input>().firstOrNull()
+        // A conversation stays at its newest line: when a message arrives, and when the keyboard shrinks the view.
+        val talk = blocks.filterIsInstance<Block.Messages>().firstOrNull()
+        LaunchedEffect(talk?.items?.size, talk?.items?.lastOrNull()?.text, blocks.size, scroll.maxValue) { if (talk != null) scroll.animateScrollTo(scroll.maxValue) }
+        Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when {
                 app.state == AppState.Validated -> Notice("${app.name} isn't set up yet", "Choose what it may use and get the models it needs.", "Set up") { ui.replace(Route.Setup(app.id)) }
                 app.state == AppState.Crashed -> Notice("${app.name} stopped", app.error ?: "It ran into a problem.", "Open again") { ui.run { host.startApp(app.id) } }
@@ -144,6 +162,10 @@ fun AppScene(ui: Ui, state: HostSnapshot, appId: String) {
             }
         }
 
+        if (input != null && app.state != AppState.Validated && app.state != AppState.Crashed) Composer(input) { text, picked ->
+            ui.failures.remove(app.id); ui.errors.remove(app.id)
+            ui.run { host.uiAction(app.id, input.id, text, picked) }
+        }
         if (trigger != null && app.state != AppState.Validated && app.state != AppState.Crashed) {
             val speaking by ui.app.phone.speaking.collectAsState()
             // While the phone is talking, the button is a stop button and nothing else.
@@ -183,8 +205,13 @@ private fun BlockView(ui: Ui, app: AppSnapshot, block: Block, recording: Boolean
     when (block) {
         Block.Camera -> Viewfinder(ui, recording)
         is Block.Trigger -> {}
+        is Block.Input -> {} // pinned under the screen, see Composer
+        is Block.Messages -> Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+            for (m in block.items) MessageView(m) { id -> ui.failures.remove(app.id); ui.run { ui.app.host.uiAction(app.id, id) } }
+        }
         is Block.Text -> when (block.style) {
             "title" -> Text(block.text, style = Type.Display.copy(fontSize = 24.sp))
+            "hero" -> Text(block.text, Modifier.fillMaxWidth().padding(top = 72.dp, bottom = 18.dp, start = 12.dp, end = 12.dp), style = Type.Display.copy(fontSize = 27.sp, lineHeight = 34.sp), textAlign = TextAlign.Center)
             "result" -> Text(block.text, Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Ink.Surface).padding(18.dp), style = Type.Body.copy(fontSize = 19.sp, lineHeight = 27.sp))
             "caption" -> Text(block.text, Modifier.padding(horizontal = 4.dp), style = Type.Small)
             else -> Text(block.text, Modifier.padding(horizontal = 4.dp), style = Type.Body.copy(color = Ink.Dim, fontSize = 16.sp))
@@ -198,7 +225,16 @@ private fun BlockView(ui: Ui, app: AppSnapshot, block: Block, recording: Boolean
             if (bitmap != null) Image(bitmap, null, Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(24.dp)), contentScale = ContentScale.Crop)
         }
         is Block.Items -> Group(modifier = Modifier.padding(bottom = 0.dp)) {
-            block.items.forEachIndexed { i, item -> if (i > 0) Hairline(); ListRow(item.title, subtitle = item.subtitle) }
+            block.items.forEachIndexed { i, item ->
+                if (i > 0) Hairline()
+                val tap = item.id
+                val remove = item.remove
+                ListRow(
+                    item.title, subtitle = item.subtitle, value = item.trailing, titleLines = if (tap != null) 2 else Int.MAX_VALUE,
+                    onClick = if (tap != null) ({ ui.failures.remove(app.id); ui.run { ui.app.host.uiAction(app.id, tap) } }) else null,
+                    trailing = if (remove != null) ({ RemoveButton(remove, item.title) { ui.run { ui.app.host.uiAction(app.id, remove) } } }) else null,
+                )
+            }
         }
         is Block.Actions -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (a in block.items) PressButton(a.label, if (a.primary) ButtonKind.Primary else ButtonKind.Ghost, Modifier.weight(1f)) { ui.run { ui.app.host.uiAction(app.id, a.id) } }
@@ -208,6 +244,183 @@ private fun BlockView(ui: Ui, app: AppSnapshot, block: Block, recording: Boolean
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (o in block.options) Chip(o.label, o.value == block.value) { ui.failures.remove(app.id); ui.app.languages.needed.value = null; ui.run { ui.app.host.uiAction(app.id, block.id, o.value) } }
             }
+        }
+    }
+}
+
+/** Deleting takes two taps: the first arms the button, and it disarms itself if left alone. */
+@Composable
+private fun RemoveButton(key: String, what: String, onRemove: () -> Unit) {
+    var armed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(2500); armed = false } }
+    Row(
+        Modifier.clip(RoundedCornerShape(12.dp)).background(if (armed) Ink.Red.copy(alpha = 0.16f) else Color.Transparent).semantics { contentDescription = if (armed) "Tap again to delete $what" else "Delete $what" }
+            .clickable(role = Role.Button) { if (armed) onRemove() else armed = true }.padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (armed) Text("Delete", Modifier.padding(end = 6.dp), style = Type.Small.copy(color = Ink.Red, fontWeight = FontWeight.Medium))
+        Symbol("trash", if (armed) Ink.Red else Ink.Faint, 17.dp)
+    }
+}
+
+/** One turn of a conversation: the user's in a bubble, the assistant's as laid-out text with its sources and actions. */
+@Composable
+private fun MessageView(m: Block.Message, onAction: (String) -> Unit) {
+    if (m.fromUser) return Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (m.attachments.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (a in m.attachments) {
+                val bitmap = remember(a) { a.media?.let { runCatching { BitmapFactory.decodeByteArray(it.bytes, 0, it.bytes.size)?.asImageBitmap() }.getOrNull() } }
+                if (bitmap != null) Image(bitmap, a.name, Modifier.size(132.dp).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Crop)
+                else FileChip(a.name, null)
+            }
+        }
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(m.text, Modifier.clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(Ink.Raised).padding(horizontal = 16.dp, vertical = 11.dp), style = Type.Body.copy(fontSize = 16.sp, lineHeight = 23.sp))
+        }
+    }
+    if (m.pending) return Row(Modifier.padding(start = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        ThinkingDots()
+        Text(m.text, Modifier.padding(start = 12.dp), style = Type.Small.copy(fontSize = 14.sp))
+    }
+    if (m.streaming) return Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        Markdown(m.text)
+        Box(Modifier.padding(top = 12.dp)) { ThinkingDots() }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        androidx.compose.foundation.text.selection.SelectionContainer { Markdown(m.text) }
+        if (m.sources.isNotEmpty()) {
+            val uri = androidx.compose.ui.platform.LocalUriHandler.current
+            Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                m.sources.forEachIndexed { i, s ->
+                    val site = s.url.removePrefix("https://").substringBefore('/').removePrefix("www.")
+                    Column(
+                        Modifier.width(176.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Surface).border(1.dp, Ink.Line.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                            .clickable(onClickLabel = "Open $site", role = Role.Button) { runCatching { uri.openUri(s.url) } }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(18.dp).clip(CircleShape).background(Ink.Raised), contentAlignment = Alignment.Center) { Text("${i + 1}", style = Type.Small.copy(fontSize = 10.sp, color = Ink.Dim, fontWeight = FontWeight.SemiBold)) }
+                            Text(site, Modifier.padding(start = 7.dp), style = Type.Small.copy(fontSize = 12.sp, color = Ink.Dim), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                        Text(s.title, Modifier.padding(top = 6.dp), style = Type.Small.copy(color = Ink.Text, lineHeight = 17.sp), maxLines = 2, minLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            var copied by remember(m.text) { mutableStateOf(false) }
+            LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1600); copied = false } }
+            SmallAction(if (copied) "check" else "copy", if (copied) "Copied" else "Copy answer", null) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(m.text)); copied = true }
+            for (a in m.actions) SmallAction(if (a.id == "retry") "refresh" else "spark", a.label, a.label.takeIf { a.id != "retry" }) { onAction(a.id) }
+            m.note?.let { Text(it, Modifier.padding(start = 8.dp), style = Type.Small.copy(fontSize = 11.5.sp, color = Ink.Faint), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+@Composable
+private fun SmallAction(symbol: String, label: String, text: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).semantics { contentDescription = label }.clickable(role = Role.Button, onClick = onClick).padding(horizontal = 7.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Symbol(symbol, Ink.Dim, 17.dp)
+        if (text != null) Text(text, Modifier.padding(start = 6.dp), style = Type.Small)
+    }
+}
+
+@Composable
+private fun ThinkingDots() {
+    val t = rememberInfiniteTransition(label = "dots")
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (i in 0 until 3) {
+            val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(520, delayMillis = i * 170), RepeatMode.Reverse), label = "dot$i")
+            Box(Modifier.size(7.dp).alpha(a).clip(CircleShape).background(Ink.Lime))
+        }
+    }
+}
+
+@Composable
+private fun FileChip(name: String, onRemove: (() -> Unit)?) {
+    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Ink.Surface).border(1.dp, Ink.Line, RoundedCornerShape(14.dp)).padding(start = 10.dp, end = if (onRemove != null) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Symbol("doc", Ink.Lime, 18.dp)
+        Text(name, Modifier.padding(start = 8.dp).widthIn(max = 190.dp), style = Type.Small.copy(color = Ink.Text), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (onRemove != null) Box(Modifier.padding(start = 4.dp).size(26.dp).clip(CircleShape).clickable(onClickLabel = "Remove $name", role = Role.Button, onClick = onRemove), contentAlignment = Alignment.Center) { Symbol("close", Ink.Dim, 12.dp, weight = 2.2f) }
+    }
+}
+
+/** Reads what the user picked: a photo is scaled down and re-encoded, anything else is taken as it is. */
+private fun readPicked(context: android.content.Context, uri: android.net.Uri): Picked {
+    val resolver = context.contentResolver
+    val name = runCatching {
+        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    val mime = resolver.getType(uri).orEmpty()
+    if (mime.startsWith("image/")) {
+        val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            val longest = maxOf(info.size.width, info.size.height)
+            if (longest > 1600) decoder.setTargetSize(info.size.width * 1600 / longest, info.size.height * 1600 / longest)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+        return Picked(name, "image/jpeg", out.toByteArray())
+    }
+    val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(dev.localml.bugos.core.MAX_ATTACHMENT_BYTES + 1) } ?: error("could not open")
+    if (bytes.size > dev.localml.bugos.core.MAX_ATTACHMENT_BYTES) error("too large")
+    if (bytes.take(4096).any { it == 0.toByte() }) error("not text")
+    return Picked(name, mime, bytes)
+}
+
+/** The box an app's `input` block is typed into. Stays above the keyboard; sending clears it. */
+@Composable
+private fun Composer(input: Block.Input, onSend: (String, List<Picked>) -> Unit) {
+    var draft by androidx.compose.runtime.saveable.rememberSaveable(input.id) { androidx.compose.runtime.mutableStateOf("") }
+    val picked = remember(input.id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var said: String? = if (uris.size > MAX_ATTACHMENTS - picked.size) "Up to $MAX_ATTACHMENTS attachments at a time." else null
+            for (uri in uris.take(MAX_ATTACHMENTS - picked.size)) {
+                val one = runCatching { readPicked(context, uri) }
+                    .onFailure { said = if (it.message == "too large") "That file is too large." else "Bug can read photos and text files. That one is something else." }.getOrNull()
+                if (one != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { picked += one }
+            }
+            problem = said
+        }
+    }
+    val ready = (draft.isNotBlank() || picked.isNotEmpty()) && !input.busy
+    val send = { if (ready) { onSend(draft.trim().take(dev.localml.bugos.core.MAX_INPUT), picked.toList()); draft = ""; picked.clear(); problem = null } }
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
+        problem?.let { Text(it, Modifier.padding(start = 6.dp, bottom = 8.dp), style = Type.Small.copy(color = Ink.Amber)) }
+        if (picked.isNotEmpty()) Row(Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (p in picked) {
+                if (p.mime.startsWith("image/")) Box {
+                    val bitmap = remember(p) { runCatching { BitmapFactory.decodeByteArray(p.bytes, 0, p.bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap() }.getOrNull() }
+                    if (bitmap != null) Image(bitmap, p.name, Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                    Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(22.dp).clip(CircleShape).background(Color(0xCC000000)).clickable(onClickLabel = "Remove ${p.name}", role = Role.Button) { picked.remove(p) }, contentAlignment = Alignment.Center) { Symbol("close", Color.White, 10.dp, weight = 2.4f) }
+                } else FileChip(p.name) { picked.remove(p) }
+            }
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (input.attach) Box(
+                Modifier.padding(end = 8.dp).size(46.dp).clip(CircleShape).background(Ink.Raised).semantics { contentDescription = "Attach a photo or file" }
+                    .clickable(enabled = !input.busy && picked.size < MAX_ATTACHMENTS, role = Role.Button) { problem = null; picker.launch(arrayOf("*/*")) },
+                contentAlignment = Alignment.Center,
+            ) { Symbol("plus", if (input.busy) Ink.Faint else Ink.Text, 20.dp, weight = 2f) }
+            val shape = RoundedCornerShape(23.dp)
+            androidx.compose.foundation.text.BasicTextField(
+                draft, { draft = it.take(dev.localml.bugos.core.MAX_INPUT) },
+                Modifier.weight(1f).clip(shape).background(Ink.Raised).border(1.dp, Ink.Line, shape).padding(horizontal = 16.dp, vertical = 12.dp),
+                textStyle = Type.Body.copy(fontSize = 16.sp), maxLines = 6, cursorBrush = androidx.compose.ui.graphics.SolidColor(Ink.Lime),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                decorationBox = { inner -> Box { if (draft.isEmpty()) Text(input.placeholder ?: "Message", style = Type.Body.copy(fontSize = 16.sp, color = Ink.Faint)); inner() } },
+            )
+            Box(
+                Modifier.padding(start = 8.dp).size(46.dp).clip(CircleShape).background(if (ready) Ink.Lime else Ink.Raised).semantics { contentDescription = "Send" }.clickable(enabled = ready, role = Role.Button) { send() },
+                contentAlignment = Alignment.Center,
+            ) { if (input.busy) Spinner() else Symbol("arrow-up", if (ready) Ink.OnLime else Ink.Faint, 20.dp, weight = 2.2f) }
         }
     }
 }

@@ -1,0 +1,36 @@
+# SearXNG settings for Bug's on-device search runtime. Everything not listed here is SearXNG's default.
+use_default_settings: true
+general:
+  debug: false
+  instance_name: "Bug search"
+  enable_metrics: false
+search:
+  safe_search: 0
+  autocomplete: ""
+  favicon_resolver: ""
+  formats: [html, json]
+server:
+  # The real key is made fresh on every start and passed in SEARXNG_SECRET.
+  secret_key: "replaced-at-start"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 10.0
+  # The runtime's HTTP layer speaks HTTP/1.1 only.
+  enable_http2: false
+  pool_connections: 20
+  pool_maxsize: 10
+valkey:
+  url: false
+engines:
+  # DuckDuckGo answers only web browsers (it sends everything else a bot check), so asking it is wasted traffic.
+  - name: duckduckgo
+    disabled: true
+  - name: duckduckgo images
+    disabled: true
+  - name: duckduckgo videos
+    disabled: true
+  - name: duckduckgo news
+    disabled: true

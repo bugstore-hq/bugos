@@ -40,6 +40,7 @@ Options
   --store <dir>             The Bugstore organisation's folder (default: the nearest bug-store/registry)
   --llm <url> --model <m>   Use a local OpenAI-compatible model server instead of mock inference
                             (for example --llm http://localhost:11434/v1 --model gemma3)
+  --search <url>            A SearXNG server for apps that search the web (JSON output must be on)
   --speak                   Speak app output aloud (macOS)
 `;
 
@@ -50,7 +51,7 @@ const cwd = process.cwd();
 function simOptions() {
   const llm = typeof flags.llm === "string" ? { endpoint: flags.llm, model: typeof flags.model === "string" ? flags.model : "default" } : undefined;
   mkdirSync(join(cwd, ".bugos", "host"), { recursive: true });
-  return { dataDir: join(cwd, ".bugos", "host"), port: Number(flags.port ?? DEFAULT_PORT), llm, speakAloud: flags.speak === true, trustedKeys: [devKey(cwd).publicKey] };
+  return { dataDir: join(cwd, ".bugos", "host"), port: Number(flags.port ?? DEFAULT_PORT), llm, speakAloud: flags.speak === true, searchUrl: typeof flags.search === "string" ? flags.search : undefined, trustedKeys: [devKey(cwd).publicKey] };
 }
 
 function printReview(r: Review) {

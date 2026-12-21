@@ -10,7 +10,7 @@ const root = join(import.meta.dirname, "..");
 const key = devKey(root);
 const targets = [join(root, "android/app/src/main/assets/apps"), join(root, "android/core/src/test/resources")];
 for (const dir of targets) mkdirSync(dir, { recursive: true });
-for (const app of ["look", "translate", "explore"]) {
+for (const app of ["look", "translate", "explore", "chat"]) {
   const built = await buildApp(join(root, "apps", app), key);
   for (const dir of targets) writeFileSync(join(dir, `${app}.bug`), built.bytes);
   console.log(`${app}.bug  ${built.bytes.length} bytes`);

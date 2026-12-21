@@ -16,6 +16,8 @@ android {
         // The Bugstore catalogue this build installs from, and the organisation key it must be signed with:
         // -Pbugstore.url=https://… -Pbugstore.key=<base64 public key from bug-store/registry/org.json>. Without both, Bugstore is empty.
         buildConfigField("String", "BUGSTORE_URL", "\"${(project.findProperty("bugstore.url") as String?).orEmpty()}\"")
+        // Where the on-device search runtime is downloaded from, for trying a build that is not published yet.
+        buildConfigField("String", "SEARCH_RUNTIME_URL", "\"${(project.findProperty("search.url") as String?).orEmpty()}\"")
         buildConfigField("String", "BUGSTORE_KEY", "\"${(project.findProperty("bugstore.key") as String?).orEmpty()}\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -32,6 +34,8 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation("io.github.dokar3:quickjs-kt:1.1.4")
+    // Android's process-isolated JavaScript sandbox, for code an app asks BugOS to run (ctx.code.run).
+    implementation("androidx.javascriptengine:javascriptengine:1.0.0")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     // Java API only (about 150 KB); see the jniLibs exclusion above.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")

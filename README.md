@@ -78,6 +78,54 @@ Speech goes to the same device if it has a speaker, otherwise to the phone.
 
 `@bugos/sdk` and the CLI are not published to npm. An app can live in any folder: build, submit and push it by path from this workspace (`node packages/cli/src/bin.ts submit ../my-app`), and the tools supply the SDK. For editor type hints and `bugos dev`, keep it under `apps/` or `examples/` here.
 
+### Tools for models: web search, pages and code
+
+Any app can let a model look things up or calculate before it answers. The SDK ships the pieces, and
+`apps/chat` is a complete app built from them.
+
+```ts
+import { chatWithTools, webTools, codeTool } from "@bugos/sdk";
+
+const sources = [];
+const reply = await chatWithTools(ctx, {
+  prompt: "How tall is Aconcagua in feet?",
+  tools: [...webTools(ctx, sources), codeTool(ctx)],
+  onStep: (tool, input) => ctx.log(tool, input),
+});
+// reply.text, reply.steps (what it did), sources (the pages it was shown)
+```
+
+| Piece | What it does |
+| --- | --- |
+| `chatWithTools` | A chat turn in which the model may call tools, up to `maxRounds` times (default 4). Tools are described in the prompt, so it works with every model BugOS can chat with. |
+| `webTools` | `web_search` and `web_fetch`. Results reach the model as short references (`r1`) rather than long addresses. |
+| `codeTool` | `run_javascript`, backed by `ctx.code.run`. |
+| `readPage`, `htmlToMarkdown` | Fetch a page and turn its main content into Markdown a model can read. |
+| `ctx.web.search(query)` | Searches through the SearXNG server the user set in Settings → Web search (simulator: `--search <url>`). Needs `network`; refused in offline mode. BugOS has no search service of its own. |
+| `ctx.code.run(source)` | Runs JavaScript in a fresh engine with no network, files, timers or BugOS APIs, a 16 MB heap and a 3 second limit. On Android this is the system's JavaScript sandbox (V8 in a separate process); where a device lacks it, an in-process QuickJS engine. |
+| `ctx.network.fetch` | Public `https` sites only; addresses on the device or local network are refused. |
+
+Screens gained two blocks for this kind of app: `messages` (a conversation) and `input` (a box to type in;
+sending arrives as `ui.action` with the text as its value).
+
+### Screens with more than one page, conversations and attachments
+
+A screen can carry a `toolbar` (up to three header buttons), a `back` action id (going back then stays inside
+the app, for its own inner pages), list rows that can be tapped (`id`), show a note (`trailing`) or be deleted
+(`remove`, which the host asks the user to tap twice), and a `messages` block whose assistant messages are
+drawn as Markdown with `sources` the user can open, small `actions` under them and a `pending` state.
+
+An `input` with `attach: true` lets the user add up to four photos or text files. They arrive on the same
+`ui.action` as `attachments`: a photo as an image handle (pass it to `ctx.ai.vision.analyze`, or show it in a
+message), a text file as its text (first 20,000 characters). Other kinds of file are refused by the host.
+`apps/chat` uses all of this: separate conversations with titles, a memory the user can see and delete,
+attachments, and Try again.
+
+`chatWithTools` also takes `question`: if the model replies that it cannot know instead of calling
+`web_search`, the SDK searches for the question once on its behalf.
+
+Optional on-device search (SearXNG as a runtime) is described in `runtimes/search/README.md`.
+
 ## What is built
 
 | Area | Status |

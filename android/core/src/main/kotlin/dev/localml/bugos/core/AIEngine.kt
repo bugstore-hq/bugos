@@ -23,7 +23,8 @@ data class ModelInfo(
 
 class Media(val bytes: ByteArray, val mime: String)
 
-class AiInput(val json: JsonObject = JsonObject(emptyMap()), val image: Media? = null, val audio: Media? = null)
+/** [onText], when set, is called with the answer so far by backends that can stream; from any thread. */
+class AiInput(val json: JsonObject = JsonObject(emptyMap()), val image: Media? = null, val audio: Media? = null, val onText: ((String) -> Unit)? = null)
 
 interface Backend {
     val id: String
@@ -65,10 +66,13 @@ class AIEngine(private val scope: CoroutineScope) {
     }
 
     fun removeModel(id: String) { models = models.filter { it.id != id } }
-    fun modelFor(capability: String) = models.firstOrNull { capability in it.capabilities && it.backend in backends }
+    /** Every usable model for a capability, preferred first. */
+    fun modelsFor(capability: String) = models.filter { capability in it.capabilities && it.backend in backends }
+    fun modelFor(capability: String, id: String? = null) = modelsFor(capability).let { usable -> if (id == null) usable.firstOrNull() else usable.firstOrNull { it.id == id } }
     fun supports(capability: String) = modelFor(capability) != null
 
-    suspend fun request(capability: String, input: AiInput, owner: String, priority: Int = 0, timeoutMs: Long = 60_000): JsonObject {
+    suspend fun request(capability: String, input: AiInput, owner: String, priority: Int = 0, timeoutMs: Long = 60_000, model: String? = null): JsonObject {
+        val wanted = model
         val ticket = synchronized(lock) {
             if (waiting.size >= 32) throw BugOSException(ErrorCode.RESOURCE_LIMIT, "Inference queue is full")
             Ticket(owner, priority, seq++).also {
@@ -84,7 +88,7 @@ class AIEngine(private val scope: CoroutineScope) {
             val started = System.currentTimeMillis()
             var modelId = "none"
             val work = scope.async {
-                val model = modelFor(capability) ?: throw BugOSException(ErrorCode.MODEL_NOT_INSTALLED, "No installed model provides $capability")
+                val model = modelFor(capability, wanted) ?: throw BugOSException(ErrorCode.MODEL_NOT_INSTALLED, if (wanted != null) "The model $wanted is not installed, or cannot do $capability" else "No installed model provides $capability")
                 if (offlineMode && !model.offline) throw BugOSException(ErrorCode.OFFLINE_REQUIRED, "${model.name} is a remote model and BugOS is in offline mode")
                 modelId = model.id
                 withTimeoutOrNull(timeoutMs) { backends.getValue(model.backend).run(model, capability, input) }

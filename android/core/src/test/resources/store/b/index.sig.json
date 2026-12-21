@@ -1,6 +1,6 @@
 {
   "algorithm": "ed25519",
-  "publicKey": "MCowBQYDK2VwAyEA3SmZzEleNt70UjcwMKqzS5dlxoDKmZpoQM02D6oOg9A=",
+  "publicKey": "MCowBQYDK2VwAyEAMGs+RQGjwbojaDBhlv2kT7TTt1mSFWR/jjtgfRsA218=",
   "digest": "5e303568466d9cd8894300b79489a8c4932b1d6fddae69ab05c5dfe61be5b4f8",
-  "signature": "EiaE0PhirjSTFNndm/upfZ3rfjllyYMhPsLukPE2cToW66CSnTU6HKAhpK7194O8tzV73GagGxmmKgTXu+kzDg=="
+  "signature": "+x85inozlh1oAw6yPAQwU0vje11zPPsRlFxY1CeM5Kb4CwjCOPiikILvOS0e0aX+33Z0j/Ew6XfsPnb4N/oHBA=="
 }

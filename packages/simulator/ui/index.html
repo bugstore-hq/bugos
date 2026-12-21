@@ -199,6 +199,35 @@
   .blocks .b-result { margin: 0; font-size: 16px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
   .blocks .b-body { margin: 0; font-size: 14.5px; line-height: 1.5; color: #d6dcd8; white-space: pre-wrap; overflow-wrap: anywhere; }
   .blocks .b-caption { margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .blocks .b-msgs { display: flex; flex-direction: column; gap: 8px; }
+  .blocks .b-msg { max-width: 88%; padding: 9px 13px; border-radius: 16px; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-2, rgba(127,127,127,.14)); color: var(--text); align-self: flex-start; }
+  .blocks .b-msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); }
+  .blocks .b-msg small { display: block; margin-top: 4px; font-size: 11.5px; opacity: .7; }
+  .blocks .b-input { display: flex; gap: 8px; align-items: center; }
+  .blocks .b-picked { font-size: 12px; color: var(--text-3); max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .blocks .b-picked:empty { display: none; }
+  .blocks .b-bar { display: flex; gap: 8px; align-items: center; }
+  .blocks .b-bar { min-width: 0; }
+  .blocks .b-msgs, .blocks .b-msg { min-width: 0; }
+  .blocks .b-bar .b-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .blocks .b-hero { text-align: center; padding: 28px 0 8px; }
+  .blocks .b-msg.pending { opacity: .75; }
+  .blocks .b-msg .md { white-space: normal; }
+  .blocks .b-msg .md p, .blocks .b-msg .md ul, .blocks .b-msg .md ol, .blocks .b-msg .md h4, .blocks .b-msg .md pre { margin: 0 0 8px; }
+  .blocks .b-msg .md > :last-child { margin-bottom: 0; }
+  .blocks .b-msg .md ul, .blocks .b-msg .md ol { padding-left: 20px; }
+  .blocks .b-msg .md pre { padding: 8px 10px; border-radius: 10px; background: rgba(127,127,127,.16); overflow-x: auto; font-size: 12.5px; }
+  .blocks .b-msg .md code { font-size: 12.5px; background: rgba(127,127,127,.16); padding: 1px 4px; border-radius: 5px; }
+  .blocks .b-msg .btn { margin: 8px 6px 0 0; }
+  .blocks .b-thumb { display: block; max-width: 160px; max-height: 160px; border-radius: 12px; margin-bottom: 6px; }
+  .blocks .b-file { display: inline-block; font-size: 12px; padding: 3px 8px; border-radius: 8px; background: rgba(0,0,0,.14); margin: 0 6px 6px 0; }
+  .blocks .b-sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .blocks .b-sources a { font-size: 12px; padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); color: inherit; text-decoration: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .blocks .b-list li { display: flex; gap: 10px; align-items: center; }
+  .blocks .b-list li .grow { flex: 1; min-width: 0; }
+  .blocks .b-list li.tap { cursor: pointer; }
+  .blocks .b-list li.tap:hover { filter: brightness(1.12); }
+  .blocks .b-input input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 12px; border: 1px solid rgba(127,127,127,.35); background: transparent; color: var(--text); font: inherit; font-size: 14.5px; }
   .blocks .b-status { display: flex; align-items: center; gap: 9px; font-size: 13.5px; color: var(--text-2); }
   .blocks .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -394,7 +423,13 @@ const openDetails = new Set(), cache = {};
 function set(id, html) {
   if (cache[id] === html) return false;
   cache[id] = html;
+  // What is being typed into an app's text box survives the redraw.
+  const typed = [...$(id).querySelectorAll("input[data-input]")].map((i) => [i.dataset.input, i.value, document.activeElement === i]);
   $(id).innerHTML = html;
+  for (const [key, value, focused] of typed) {
+    const i = $(id).querySelector(`input[data-input="${CSS.escape(key)}"]`);
+    if (i) { i.value = value; if (focused && !i.disabled) i.focus(); }
+  }
   return true;
 }
 
@@ -522,18 +557,49 @@ function lastCapture(host) {
 // and the trigger block only supplies the hint under the action button.
 function blocksView(app) {
   const id = esc(app.id);
-  return `<div class="hero-body blocks">${app.screen.title ? `<h3 class="b-title">${esc(app.screen.title)}</h3>` : ""}${app.screen.blocks.map((b) => {
+  const bar = [
+    app.screen.back ? `<button class="btn sm" data-act="ui.action" data-app="${id}" data-action-id="${esc(app.screen.back)}">‹ Back</button>` : "",
+    app.screen.title ? `<h3 class="b-title">${esc(app.screen.title)}</h3>` : "",
+    ...(app.screen.toolbar || []).map((t) => `<button class="btn sm" data-act="ui.action" data-app="${id}" data-action-id="${esc(t.id)}">${esc(t.label)}</button>`),
+  ].join("");
+  return `<div class="hero-body blocks">${bar ? `<div class="b-bar">${bar}</div>` : ""}${app.screen.blocks.map((b) => {
     switch (b.type) {
-      case "text": return b.style === "title" ? `<h3 class="b-title">${esc(b.text)}</h3>` : `<p class="b-${["result", "caption"].includes(b.style) ? b.style : "body"}">${esc(b.text)}</p>`;
+      case "text": return b.style === "title" || b.style === "hero" ? `<h3 class="b-title ${b.style === "hero" ? "b-hero" : ""}">${esc(b.text)}</h3>` : `<p class="b-${["result", "caption"].includes(b.style) ? b.style : "body"}">${esc(b.text)}</p>`;
       case "status": return `<div class="b-status" role="status">${b.busy ? `<span class="spin" aria-hidden="true"></span>` : ""}${esc(b.text)}</div>`;
       case "image": return /^data:image\//.test(b.src || "") ? `<img class="b-image" src="${esc(b.src)}" alt="Photo taken by ${esc(app.name)}">` : "";
-      case "list": return b.items.length ? `<ul class="b-list">${b.items.map((i) => `<li>${esc(i.title)}${i.subtitle ? `<small>${esc(i.subtitle)}</small>` : ""}</li>`).join("")}</ul>` : "";
+      case "list": return b.items.length ? `<ul class="b-list">${b.items.map((i) => `<li class="${i.id ? "tap" : ""}" ${i.id ? `role="button" tabindex="0" data-act="ui.action" data-app="${id}" data-action-id="${esc(i.id)}"` : ""}><span class="grow">${esc(i.title)}${i.subtitle ? `<small>${esc(i.subtitle)}</small>` : ""}</span>${i.trailing ? `<small>${esc(i.trailing)}</small>` : ""}${i.remove ? `<button class="btn sm" data-act="ui.action" data-app="${id}" data-action-id="${esc(i.remove)}" aria-label="Delete ${esc(i.title)}">Delete</button>` : ""}</li>`).join("")}</ul>` : "";
       case "actions": return `<div class="chips">${b.items.map((i) => `<button class="btn sm ${i.style === "secondary" ? "" : "primary"}" data-act="ui.action" data-app="${id}" data-action-id="${esc(i.id)}">${esc(i.label)}</button>`).join("")}</div>`;
       case "choice": return `<div>${b.label ? `<div class="b-label">${esc(b.label)}</div>` : ""}<div class="chips" role="group" aria-label="${esc(b.label || b.id)}">${b.options.map((o) =>
         `<button class="chip" aria-pressed="${o.value === b.value}" data-act="ui.action" data-app="${id}" data-action-id="${esc(b.id)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join("")}</div></div>`;
+      case "messages": return b.items.length ? `<div class="b-msgs" role="log">${b.items.map((i) => `<div class="b-msg ${i.role === "user" ? "user" : ""} ${i.pending ? "pending" : ""}">${
+        (i.attachments || []).map((a) => /^data:image\//.test(a.src || "") ? `<img class="b-thumb" src="${esc(a.src)}" alt="${esc(a.name)}">` : `<span class="b-file">${esc(a.name)}</span>`).join("")}${
+        i.pending ? `<span class="spin" aria-hidden="true"></span> ` : ""}${i.role === "user" || i.pending ? esc(i.text) : md(i.text)}${i.streaming ? ` <span class="spin" aria-hidden="true"></span>` : ""}${
+        (i.sources || []).length ? `<div class="b-sources">${i.sources.map((s, n) => `<a href="${esc(/^https:\/\//.test(s.url) ? s.url : "#")}" target="_blank" rel="noopener noreferrer">${n + 1}. ${esc(s.title)}</a>`).join("")}</div>` : ""}${
+        i.note ? `<small>${esc(i.note)}</small>` : ""}${
+        (i.actions || []).map((a) => `<button class="btn sm" data-act="ui.action" data-app="${id}" data-action-id="${esc(a.id)}">${esc(a.label)}</button>`).join("")}</div>`).join("")}</div>` : "";
+      case "input": return `<form class="b-input" data-input-form data-app="${id}" data-action-id="${esc(b.id)}"><input data-input="${esc(b.id)}" maxlength="4000" autocomplete="off" placeholder="${esc(b.placeholder || "")}" aria-label="${esc(b.placeholder || "Message")}" ${b.busy ? "disabled" : ""}>${b.attach ? `<label class="btn sm" title="Attach photos or text files">+<input type="file" multiple hidden data-attach ${b.busy ? "disabled" : ""}></label><span class="b-picked" data-picked></span>` : ""}<button class="btn sm primary" ${b.busy ? "disabled" : ""}>${esc(b.label || "Send")}</button></form>`;
       default: return "";
     }
   }).join("")}</div>`;
+}
+/** A small Markdown reader for answers: headings, lists, code, bold, italic and https links. Input is escaped first. */
+function md(src) {
+  const inline = (t) => t.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^\w*])\*([^*\s][^*]*?)\*(?![\w*])/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https:\/\/[^\s)&]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const out = []; let code = null, list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of esc(src).split("\n")) {
+    if (/^\s*```/.test(raw)) { if (code === null) { close(); code = []; } else { out.push(`<pre>${code.join("\n")}</pre>`); code = null; } continue; }
+    if (code !== null) { code.push(raw); continue; }
+    const h = /^(#{1,6})\s+(.*)$/.exec(raw), li = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(raw);
+    if (h) { close(); out.push(`<h4>${inline(h[2])}</h4>`); }
+    else if (li) { const kind = /\d/.test(li[1]) ? "ol" : "ul"; if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; } out.push(`<li>${inline(li[2])}</li>`); }
+    else if (!raw.trim()) close();
+    else { close(); out.push(`<p>${inline(raw)}</p>`); }
+  }
+  if (code !== null) out.push(`<pre>${code.join("\n")}</pre>`);
+  close();
+  return `<div class="md">${out.join("")}</div>`;
 }
 const triggerOf = (app) => app && app.screen && app.screen.blocks.find((b) => b.type === "trigger");
 
@@ -664,6 +730,28 @@ document.addEventListener("click", (e) => {
   if (d.act === "app.uninstall" && !confirm("Remove this app and everything it stored?")) return;
   if (d.act === "app.start") screen = "home";
   act(d.act, { device: d.device, kind: d.kind, scene: d.scene, appId: d.app, actionId: d.actionId, key: d.key, value: d.value, connected: d.connected === "true" });
+});
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("[data-input-form]"); if (!form) return;
+  e.preventDefault();
+  const box = form.querySelector("input[data-input]"), value = box.value.trim();
+  const files = picked.splice(0);
+  if (!value && !files.length) return;
+  box.value = "";
+  act("ui.action", { appId: form.dataset.app, actionId: form.dataset.actionId, value, attachments: files });
+});
+/** Files chosen in an input, waiting to be sent with the next message. Kept here because the screen is redrawn often. */
+const picked = [];
+const showPicked = () => document.querySelectorAll("[data-picked]").forEach((el) => { el.textContent = picked.map((p) => p.name).join(", "); });
+document.addEventListener("change", async (e) => {
+  if (!e.target.matches("[data-attach]")) return;
+  for (const f of [...e.target.files].slice(0, 4 - picked.length)) {
+    if (f.size > 8_000_000) { toast(`${f.name} is too large.`); continue; }
+    const bytes = new Uint8Array(await f.arrayBuffer()); let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    picked.push({ name: f.name, mime: f.type, base64: btoa(bin) });
+  }
+  showPicked();
 });
 document.addEventListener("input", (e) => {
   if (e.target.dataset.change !== "battery") return;

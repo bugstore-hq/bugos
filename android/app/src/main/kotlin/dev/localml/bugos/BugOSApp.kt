@@ -46,6 +46,7 @@ class BugOSApp : Application() {
         private set
     /** Optional runtimes (llama.cpp, ONNX Runtime). None is part of the app; the user installs each. */
     lateinit var runtimes: RuntimeStore
+    lateinit var search: dev.localml.bugos.core.SearchServer
         private set
     lateinit var llama: LlamaBackend
         private set
@@ -67,7 +68,7 @@ class BugOSApp : Application() {
         val trusted = runCatching {
             Json.parseToJsonElement(assets.open("apps/trusted-keys.json").bufferedReader().use { it.readText() }).jsonArray.map { it.jsonPrimitive.content }.toSet()
         }.getOrDefault(emptySet())
-        host = BugOSHost(File(filesDir, "bugos"), developerMode = prefs.getBoolean("developerMode", false), trustedKeys = trusted)
+        host = BugOSHost(File(filesDir, "bugos"), developerMode = prefs.getBoolean("developerMode", false), trustedKeys = trusted, code = IsolatedJs(this))
         // The one source of apps: the Bugstore catalogue this build was made for, checked against the organisation's key.
         val catalogue = dev.localml.bugos.core.StoreSource(BuildConfig.BUGSTORE_URL, BuildConfig.BUGSTORE_KEY).takeIf { it.url.isNotEmpty() && it.key.isNotEmpty() }
         store = dev.localml.bugos.core.BugStore(File(filesDir, "bugstore"), host, catalogue)
@@ -80,10 +81,14 @@ class BugOSApp : Application() {
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: ""
         val gpu = runCatching { Runtime.getRuntime().exec(arrayOf("getprop", "ro.hardware.egl")).inputStream.bufferedReader().use { it.readText().trim() } }.getOrDefault("")
         device = DeviceProfile(abi, android.os.Build.SOC_MANUFACTURER, gpu)
-        runtimes = RuntimeStore(File(filesDir, "runtimes"), scope, runtimesFor(device), abi)
+        val searchId = dev.localml.bugos.core.SEARCH_RUNTIME
+        runtimes = RuntimeStore(File(filesDir, "runtimes"), scope, runtimesFor(device).map { if (it.id == searchId && BuildConfig.SEARCH_RUNTIME_URL.isNotEmpty()) it.copy(url = BuildConfig.SEARCH_RUNTIME_URL) else it }, abi)
+        search = dev.localml.bugos.core.SearchServer(runtimes.home(searchId), File(filesDir, "search-data"), listOf("/system/bin/linker64")) { BugLog.write("search", it) }
+        // With no search address set, apps' searches go to the search runtime on this phone, if it is installed.
+        host.localSearch = { if (searchId in runtimes.installed.value) search.url() else null }
         // A new llama.cpp build has to start on this phone before it replaces whatever is installed.
-        runtimes.verify = { id, folder -> if (id == LlamaBackend.RUNTIME) LlamaBackend.server(folder, { false }).check() }
-        runtimes.onReplace = { id -> if (id == LlamaBackend.RUNTIME) llama.kill() else whisper.unloadIfIdle() }
+        runtimes.verify = { id, folder -> if (id == LlamaBackend.RUNTIME) LlamaBackend.server(folder, { false }).check() else if (id == searchId) search.check(folder) }
+        runtimes.onReplace = { id -> when (id) { LlamaBackend.RUNTIME -> llama.kill(); searchId -> search.kill(); else -> whisper.unloadIfIdle() } }
         gemma = GemmaBackend(this)
         llama = LlamaBackend(runtimes)
         whisper = WhisperBackend(this, runtimes)
@@ -123,6 +128,7 @@ class BugOSApp : Application() {
         scope.launch { transfers.collect { all -> if (all.values.any { it.status != DownloadStatus.Failed }) DownloadService.start(this@BugOSApp) } }
         scope.launch {
             host.setOfflineMode(prefs.getBoolean("offlineMode", true))
+            runCatching { host.setSearchUrl(prefs.getString("searchUrl", "").orEmpty()) }
             host.addDevice(phone)
             installBundledApps()
         }
@@ -249,6 +255,12 @@ class BugOSApp : Application() {
         // Leaving the app is not a reason to drop a loaded model: reloading it costs many seconds.
         // Models are only let go when the system says memory is really short.
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) { gemma.unloadIfIdle(); llama.unloadIfIdle(); whisper.unloadIfIdle() }
+    }
+
+    /** Throws if the address is not one. */
+    suspend fun setSearchUrl(url: String) {
+        host.setSearchUrl(url)
+        prefs.edit().putString("searchUrl", host.searchUrl).apply()
     }
 
     fun setOfflineMode(enabled: Boolean) {

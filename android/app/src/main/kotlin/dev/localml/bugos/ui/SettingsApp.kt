@@ -55,6 +55,7 @@ fun SettingsApp(ui: Ui, state: HostSnapshot, route: Route.Settings) {
     when (route.page) {
         "app" -> AppPage(ui, state, route.appId.orEmpty())
         "privacy" -> PrivacyPage(ui, state)
+        "search" -> SearchPage(ui, state)
         "devices" -> DevicesPage(ui, state)
         "developer" -> DeveloperPage(ui)
         "package" -> PackagePage(ui)
@@ -71,6 +72,8 @@ private fun Root(ui: Ui, state: HostSnapshot) {
         }
         Group {
             ListRow("Privacy", leading = { RowIcon("shield", Color(0xFF7FE0C8)) }, chevron = true, onClick = { ui.open(Route.Settings("privacy")) })
+            Hairline()
+            ListRow("Web search", leading = { RowIcon("search", Color(0xFF8FB8FF)) }, value = if (state.searchUrl.isNotEmpty()) "On" else if (dev.localml.bugos.core.SEARCH_RUNTIME in ui.app.runtimes.installed.collectAsState().value) "On this phone" else "Not set up", chevron = true, onClick = { ui.open(Route.Settings("search")) })
             Hairline()
             ListRow("Models", leading = { RowIcon("cube", Color(0xFFB7A6FF)) }, value = "${state.models.size}", chevron = true, onClick = { ui.open(Route.Models()) })
             Hairline()
@@ -95,6 +98,33 @@ private fun Root(ui: Ui, state: HostSnapshot) {
 }
 
 // ----- a package waiting for the user's go-ahead ---------------------------------------------------
+
+/** Where apps' web searches go. Bug has no search service of its own, so the user points it at one. */
+@Composable
+private fun SearchPage(ui: Ui, state: HostSnapshot) {
+    var draft by rememberSaveable { mutableStateOf(state.searchUrl) }
+    var problem by rememberSaveable { mutableStateOf<String?>(null) }
+    val runtimes by ui.app.runtimes.installed.collectAsState()
+    val onDevice = dev.localml.bugos.core.SEARCH_RUNTIME in runtimes
+    Page("Web search", onBack = { ui.back() }, backLabel = "Settings") {
+        Group("On this phone", footer = if (onDevice) "Searches run on this phone and go straight from it to public search sites. It is used whenever no address is set below. It says honestly what it is, so some sites will not answer it."
+            else "An optional runtime that runs the SearXNG search engine on this phone, with no server or account. About 21 MB to download.") {
+            ListRow(if (onDevice) "On-device search is installed" else "Get on-device search", leading = { RowIcon("search", if (onDevice) Ink.Lime else Color(0xFF8FB8FF)) }, chevron = true, onClick = { ui.open(Route.Models("runtimes")) })
+        }
+        Group("Search service", footer = "The address of a SearXNG server, yours or one you trust, with JSON results switched on. Apps you allow to use the network can search through it; the searches go to that server and nowhere else. Leave it empty to use on-device search, or for no web search if that is not installed.") {
+            Column(Modifier.padding(14.dp)) {
+                Field(draft, "https://search.example.org", KeyboardType.Uri) { draft = it; problem = null }
+                problem?.let { Text(it, Modifier.padding(top = 8.dp), style = Type.Small.copy(color = Ink.Red)) }
+            }
+        }
+        if (draft.trim().trimEnd('/') != state.searchUrl) Column(Modifier.padding(16.dp)) {
+            PressButton(if (draft.isBlank()) "Turn web search off" else "Save", modifier = Modifier.fillMaxWidth()) {
+                ui.run { try { ui.app.setSearchUrl(draft) } catch (e: dev.localml.bugos.core.BugOSException) { problem = e.message } }
+            }
+        }
+        if (state.searchUrl.isNotEmpty() && state.offlineMode) Text("Offline mode is on, so apps cannot search until you turn it off.", Modifier.padding(horizontal = 20.dp), style = Type.Small.copy(color = Ink.Amber))
+    }
+}
 
 @Composable
 private fun PackagePage(ui: Ui) {

@@ -64,6 +64,13 @@ private fun DrawScope.draw(name: String, c: Color, s: Stroke) {
         "info" -> { drawCircle(c, 9f, Offset(12f, 12f), style = s); line(12f, 11f, 12f, 16.5f); drawCircle(c, 1.1f, Offset(12f, 7.6f)) }
         "wifi-off" -> { drawCircle(c, 9f, Offset(12f, 12f), style = s); line(5.8f, 5.8f, 18.2f, 18.2f) }
         "chevron" -> path { moveTo(9f, 5f); lineTo(16f, 12f); lineTo(9f, 19f) }
+        "arrow-up" -> { line(12f, 19f, 12f, 5.5f); path { moveTo(6f, 11f); lineTo(12f, 5f); lineTo(18f, 11f) } }
+        "plus" -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
+        "list" -> { line(4f, 7f, 20f, 7f); line(4f, 12f, 20f, 12f); line(4f, 17f, 14f, 17f) }
+        "edit" -> { path { moveTo(11f, 5f); lineTo(6f, 5f); quadraticTo(4f, 5f, 4f, 7f); lineTo(4f, 18f); quadraticTo(4f, 20f, 6f, 20f); lineTo(17f, 20f); quadraticTo(19f, 20f, 19f, 18f); lineTo(19f, 13f) }; path { moveTo(9.5f, 14.5f); lineTo(10.3f, 11.2f); lineTo(18.2f, 3.3f); lineTo(20.7f, 5.8f); lineTo(12.8f, 13.7f); close() } }
+        "copy" -> { drawRoundRect(c, Offset(8.5f, 8.5f), Size(11.5f, 11.5f), CornerRadius(2.5f), style = s); path { moveTo(15.5f, 5.5f); quadraticTo(15.5f, 4f, 14f, 4f); lineTo(5.5f, 4f); quadraticTo(4f, 4f, 4f, 5.5f); lineTo(4f, 14f); quadraticTo(4f, 15.5f, 5.5f, 15.5f) } }
+        "refresh" -> { path { moveTo(19.5f, 12f); cubicTo(19.5f, 21.5f, 5f, 21.5f, 4.5f, 12f); cubicTo(4.5f, 3.5f, 15f, 2f, 18.5f, 8f) }; path { moveTo(19f, 3.5f); lineTo(19f, 8.5f); lineTo(14f, 8.5f) } }
+        "doc" -> { path { moveTo(13.5f, 3f); lineTo(7f, 3f); quadraticTo(5.5f, 3f, 5.5f, 4.5f); lineTo(5.5f, 19.5f); quadraticTo(5.5f, 21f, 7f, 21f); lineTo(17f, 21f); quadraticTo(18.5f, 21f, 18.5f, 19.5f); lineTo(18.5f, 8f); close() }; path { moveTo(13.5f, 3f); lineTo(13.5f, 8f); lineTo(18.5f, 8f) }; line(8.5f, 13f, 15.5f, 13f); line(8.5f, 16.5f, 13.5f, 16.5f) }
         "back" -> path { moveTo(15f, 5f); lineTo(8f, 12f); lineTo(15f, 19f) }
         "more" -> for (x in listOf(5.5f, 12f, 18.5f)) drawCircle(c, 1.7f, Offset(x, 12f))
         "check" -> path { moveTo(4.5f, 12.5f); lineTo(10f, 18f); lineTo(19.5f, 6.5f) }

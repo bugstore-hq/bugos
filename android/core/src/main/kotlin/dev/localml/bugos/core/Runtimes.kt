@@ -42,6 +42,8 @@ data class RuntimeSpec(
     val gpu: Boolean = false,
     /** Whether this build is right for a device. The first suitable build in [RUNTIMES] is the one offered. */
     val suits: (DeviceProfile) -> Boolean = { true },
+    /** A "tar.gz" whose folders are kept as they are, for a runtime that is a tree of files rather than a few libraries. */
+    val tree: Boolean = false,
 )
 
 /** What a device is made of, as far as choosing a build goes. */
@@ -86,7 +88,18 @@ val RUNTIMES = listOf(
         keep = { n -> n.startsWith("jni/arm64-v8a/") && n.endsWith(".so") },
         installedSize = 37_000_000,
     ),
+    RuntimeSpec(
+        id = SEARCH_RUNTIME, name = "On-device search", publisher = "SearXNG, packaged for Bug",
+        summary = "Runs the SearXNG search engine on this phone. It asks public search sites directly and says honestly what it is, so sites that only answer web browsers will not answer it.",
+        adds = "Web search for apps, with no server or account",
+        version = "2026.12.20-1", license = "AGPL-3.0",
+        url = "https://github.com/bugstore-hq/bugos/releases/download/search-2026.12.20-1/bug-search-2026.12.20-1-android-arm64.tar.gz",
+        size = 21_360_506, sha256 = "a28d0e1d9f443b7050277f3f0e44ad5043d6809582630679746587f15445dcae", archive = "tar.gz", tree = true,
+        keep = { true }, installedSize = 62_000_000,
+        variantName = "Python 3.14 for arm64",
+    ),
 )
+const val SEARCH_RUNTIME = "search"
 private val LLAMA_LIBS = listOf("libllama-server-impl", "libllama-common", "libllama.so", "libmtmd", "libggml")
 private val SNAPDRAGON_SKIP = listOf("libggml-htp") // code for the NPU itself; the rest is linked in and must be present
 
@@ -128,7 +141,7 @@ class RuntimeStore(private val dir: File, private val scope: CoroutineScope, val
     fun supported(spec: RuntimeSpec) = spec.abi == abi
     fun home(id: String) = File(dir, id)
     private fun marker(spec: RuntimeSpec) = File(home(spec.id), ".installed-${spec.version}-${spec.variant}")
-    fun usedBytes(id: String) = home(id).listFiles()?.sumOf { it.length() } ?: 0
+    fun usedBytes(id: String) = home(id).walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     /** Only ever called because the user asked for this runtime. */
     fun install(id: String) = synchronized(jobs) {
@@ -181,6 +194,7 @@ class RuntimeStore(private val dir: File, private val scope: CoroutineScope, val
     fun cancel0(id: String) = synchronized(jobs) { jobs.remove(id)?.cancel(); _downloads.update { it - id } }
 
     fun remove(id: String) {
+        onReplace(id) // nothing keeps running from files that are about to go
         _installed.update { it - id }
         home(id).deleteRecursively()
     }
@@ -192,6 +206,7 @@ class RuntimeStore(private val dir: File, private val scope: CoroutineScope, val
             runCatching { ElfStrip.strip(out) } // published builds can be mostly debug data
             out.setReadable(true); out.setExecutable(true); out.setWritable(false) // loaded code is never left writable
         }
+        if (spec.tree) return unpackTree(input, home)
         if (spec.archive == "zip") ZipInputStream(input).use { zip ->
             while (true) { val e = zip.nextEntry ?: break; if (!e.isDirectory && spec.keep(e.name)) write(e.name, zip, -1) }
         } else GZIPInputStream(input).let { tar ->
@@ -205,6 +220,39 @@ class RuntimeStore(private val dir: File, private val scope: CoroutineScope, val
                 if (regular && folder in TAR_FOLDERS && spec.keep(name.substringAfterLast('/'))) write(name, tar, size) else skip(tar, size)
                 skip(tar, (512 - size % 512) % 512)
             }
+        }
+    }
+
+    /**
+     * Unpacks a tar.gz keeping its folders, minus the top one. Only plain files are written, and only
+     * inside [home]: an entry that is a link, or whose path climbs out, stops the install.
+     */
+    private fun unpackTree(input: InputStream, home: File) {
+        val root = home.canonicalFile
+        val tar = GZIPInputStream(input)
+        val header = ByteArray(512)
+        fun field(off: Int, len: Int) = String(header, off, len, Charsets.UTF_8).substringBefore('\u0000')
+        while (true) {
+            if (!readFully(tar, header) || header.all { it == 0.toByte() }) break
+            val prefix = if (field(257, 5) == "ustar") field(345, 155) else ""
+            val full = (if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100)
+            val size = field(124, 12).trim().toLongOrNull(8) ?: 0
+            val type = header[156].toInt().toChar()
+            val name = full.substringAfter('/', "")
+            when {
+                type == '5' || name.isEmpty() -> skip(tar, size)
+                type != '0' && type != '\u0000' -> throw IOException("the archive has something other than files and folders: $full")
+                else -> {
+                    if (name.startsWith("/") || name.split('/').any { it == ".." || it.isEmpty() }) throw IOException("the archive has an unsafe path: $full")
+                    val out = File(root, name).canonicalFile
+                    if (!out.path.startsWith(root.path + File.separator)) throw IOException("the archive has an unsafe path: $full")
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { o -> copy(tar, o, size) }
+                    out.setReadable(true); out.setWritable(false)
+                    if (name.startsWith("bin/") || name.startsWith("lib/") && '/' !in name.removePrefix("lib/") || name.endsWith(".so")) out.setExecutable(true)
+                }
+            }
+            skip(tar, (512 - size % 512) % 512)
         }
     }
 
